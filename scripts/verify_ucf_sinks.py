@@ -187,6 +187,7 @@ def main() -> int:
             precellar.sinks.ScRnaUcfSink(
                 str(rna_dir / "direct.ucf"),
                 sort_chunk_size=options.sort_chunk_size,
+                storage="v2",
             ),
             options,
         )

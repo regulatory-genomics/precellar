@@ -73,7 +73,7 @@ atac_qc = (
 rna_qc = (
     precellar.FastqPipeline(rna_assay, modality="rna")
     .align_with(precellar.aligners.Star("STAR_reference/refdata-gex-GRCh38-2024-A"))
-    .run_sink(precellar.sinks.ScRnaUcfSink("sample.sc-rna.ucf"))
+    .run_sink(precellar.sinks.ScRnaUcfSink("sample.sc-rna.ucf", storage="v2"))
 )
 ```
 
@@ -100,9 +100,9 @@ requested path. A missing `temp_dir` is created instead of failing.
 | `has_mate_columns` | `True` | v2 emits mate columns. Set `False` for single-end data; a paired row then fails instead of dropping its mate. |
 | `has_template_length_column` | `True` | v2 emits a template-length column; same rule as `has_mate_columns`. |
 
-`storage="v2"` writes the same logical information (exact CIGAR, aligned blocks,
-flags, NH, MAPQ, cell barcode, exact UMI, optional mate/template). It changes only
-the physical layout:
+For representable records, `storage="v2"` writes the same logical information
+(exact CIGAR, aligned blocks, flags, NH, MAPQ, cell barcode, exact UMI, optional
+mate/template). It changes the physical layout:
 
 - rows are sorted by `(chromosome, genomic block, cell tile, start, cell rank, UMI)`;
 - block and CIGAR offsets are derived from per-row counts instead of stored;
@@ -119,6 +119,21 @@ it; a paired row or a nonzero template length is rejected instead of dropped.
 
 The SNV evidence sidecar is written in the same order as the alignment file for
 both storage versions, so `row_index` stays a valid link.
+New production examples explicitly select v2; the public default remains v1.
+Both versions are already sorted/indexed. Rewriting an existing atlas requires
+a separate matched-layout measurement, not an assumption that v1 is unindexed.
+**Current v2 stores at most 255 CIGAR operations and 255 aligned blocks per
+alignment.** More complex records fail instead of being truncated or dropped.
+Use v1 for long-read production that exceeds these limits. The attempted
+Hipp_SN_m1_ONT_Run2 migration exposed this limit, so no atlas-wide migration or
+general long-read v2 recommendation is made.
+
+`scripts/verify_rna_ucf_contract.py` checks the actual built Python sink with
+synthetic FASTQs and Minimap2, forced external-sort spills and small chunks.
+It requires `--module` (the fresh `libprecellar.so`), `--probe` (a native family
+reader supporting `dump`/`query`) and a new `--output-dir`. It checks exact
+logical records, duplicate retention, local indexed access and a nonempty SNV
+sidecar whose row index changes correctly after v2 reorder.
 
 The QC report counts `records_stored`, `records_unmapped`,
 `records_secondary`, `records_supplementary`, `records_missing_barcode`,

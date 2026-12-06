@@ -31,7 +31,6 @@ use ucf_sc_atac::{
 };
 
 use crate::align::AlignProgressBar;
-use crate::aligners::AlignerRef;
 use crate::sinks::{fragment_file_header, AlignmentContext, AlignmentSink, OutputReport};
 
 type Shared<T> = Rc<RefCell<T>>;
@@ -475,7 +474,7 @@ impl AlignmentSink for ScAtacUcfSink {
         &self,
         py: Python<'py>,
         header: &sam::Header,
-        alignments: &mut AlignProgressBar<'stream, AlignerRef<'py>>,
+        alignments: &mut AlignProgressBar<'_>,
         context: &mut AlignmentContext,
     ) -> Result<Option<OutputReport>> {
         let (chrom_ids, chromosomes) = chromosome_table(header)?;
@@ -731,7 +730,7 @@ impl ScRnaUcfSink {
     ///     Target rows per independently decodable UCF chunk.
     /// sort_chunk_size : int, keyword-only, default=1000000
     ///     Records buffered in memory before an external-sort run is spilled.
-    /// zstd_level : int, keyword-only, default=2
+    /// zstd_level : int, keyword-only, default=19
     ///     UCF payload compression level.
     ///
     /// Notes
@@ -837,7 +836,7 @@ impl AlignmentSink for ScRnaUcfSink {
         &self,
         py: Python<'py>,
         header: &sam::Header,
-        alignments: &mut AlignProgressBar<'stream, AlignerRef<'py>>,
+        alignments: &mut AlignProgressBar<'_>,
         context: &mut AlignmentContext,
     ) -> Result<Option<OutputReport>> {
         let chromosomes = rna_chromosome_table(header)?;
