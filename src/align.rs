@@ -3,7 +3,7 @@ use crate::pyseqspec::extract_assays;
 use crate::sinks::{
     AlignmentContext, AlignmentSink, BamSink, FragmentsSink, GeneQuantificationSink, NullSink,
 };
-use anyhow::{bail, Result};
+use anyhow::{bail, ensure, Result};
 use indicatif::{ProgressBar, ProgressFinish, ProgressStyle};
 use precellar::align::{AlignmentBatch, AlignmentReceiver, AlignmentRunner};
 use precellar::align::{BarcodeCorrectionConfig, FastqPlan};
@@ -453,6 +453,28 @@ impl AlignmentJob {
             return self.take_state()?.run_sink(py, &*sink);
         }
         if let Ok(sink) = sink.extract::<PyRef<'_, GeneQuantificationSink>>() {
+            if sink.spatial_layout().is_some() {
+                ensure!(
+                    !sink.output.try_exists()?,
+                    "spatial output already exists: {}",
+                    sink.output.display()
+                );
+                ensure!(
+                    std::fs::symlink_metadata(&sink.output).is_err(),
+                    "spatial output already exists"
+                );
+                let parent = sink
+                    .output
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or(std::path::Path::new("."));
+                let temp = tempfile::NamedTempFile::new_in(parent)?;
+                let mut temporary = (*sink).clone();
+                temporary.output = temp.path().to_owned();
+                let report = self.take_state()?.run_sink(py, &temporary)?;
+                temp.persist_noclobber(&sink.output)?;
+                return Ok(report);
+            }
             return self.take_state()?.run_sink(py, &*sink);
         }
         Err(pyo3::exceptions::PyTypeError::new_err(
@@ -478,8 +500,54 @@ impl AlignmentJobState {
     }
 
     fn run_sink_inner<'py, S: AlignmentSink>(self, py: Python<'py>, sink: &S) -> Result<Py<PyAny>> {
+        let layout = sink.spatial_layout().cloned();
+        ensure!((self.modality == Modality::Spatial) == layout.is_some(),
+            "spatial modality requires a GeneQuantificationSink with layout; layout requires spatial modality");
+        let mut spatial_provenance = if layout.is_some() {
+            ensure!(
+                self.assays.len() == 1,
+                "spatial processing requires exactly one assay (one section)"
+            );
+            ensure!(
+                self.middleware.is_none(),
+                "spatial processing cannot be combined with TFseq middleware"
+            );
+            ensure!(
+                self.sequencing_type != Some(AssayType::LongRead),
+                "spatial processing supports short-read assays only"
+            );
+            precellar::spatial::validate_assay(&self.assays[0])?;
+            let source_paths: Vec<_> = self.assays[0]
+                .sequence_spec
+                .values()
+                .flat_map(|read| read.files.iter().flatten())
+                .map(|file| &file.url)
+                .collect();
+            Some(serde_json::json!({
+                "precellar_version": env!("CARGO_PKG_VERSION"),
+                "assay": self.assays[0],
+                "sample_id": self.assays[0].assay_id,
+                "source_paths": source_paths,
+                "working_directory": std::env::current_dir()?,
+                "annotation_source": format!("{:?}", sink.annotation_source()),
+                "star_aligner_revision": "ff62b1d7d6ccbade4396398960ffcb1eb3d629e7",
+            }))
+        } else {
+            None
+        };
         let strandedness = sink.strandedness(&self.assays, self.modality)?;
         let mut aligner = AlignerRef::try_from(self.aligner.bind(py).clone())?;
+        if let Some(provenance) = &mut spatial_provenance {
+            provenance["strandedness"] = serde_json::to_value(strandedness)?;
+            provenance["aligner"] = self.aligner.bind(py).get_type().name()?.to_string().into();
+            provenance["reference_index"] = match &aligner {
+                AlignerRef::STAR(star) => star.1.to_string_lossy().into_owned().into(),
+                _ => Value::Null,
+            };
+        }
+        let spatial_provenance = spatial_provenance
+            .map(|p| serde_json::to_string(&p))
+            .transpose()?;
         let header = aligner.header();
         let transcript_annotator = if sink.needs_transcriptome() {
             let opts = sink.tx_align_opts();
@@ -499,6 +567,9 @@ impl AlignmentJobState {
             FastqPlan::new(self.assays, self.modality).with_barcode_config(self.barcode_config);
         if let Some(sequencing_type) = self.sequencing_type {
             plan = plan.with_sequencing_type(sequencing_type);
+        }
+        if let Some(layout) = layout {
+            plan = plan.with_stage(precellar::spatial::SpatialBarcodeStage::new(layout));
         }
         if let Some(middleware) = self.middleware {
             let middleware = middleware
@@ -526,6 +597,7 @@ impl AlignmentJobState {
             mito_dna: self.mito_dna,
             temp_dir: self.temp_dir,
             transcript_annotator,
+            spatial_provenance,
         };
         let (output_qc, report) = runner.run(execution, |receiver| {
             let mut alignments = AlignProgressBar::new(receiver);

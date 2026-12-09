@@ -4,6 +4,7 @@ mod examples;
 mod middleware;
 mod pyseqspec;
 mod sinks;
+mod spatial;
 mod utils;
 
 use anyhow::{bail, Result};
@@ -403,6 +404,7 @@ fn precellar(m: &Bound<'_, PyModule>) -> PyResult<()> {
     utils::register_utils(m)?;
     middleware::register_middleware(m)?;
     sinks::register_sinks(m)?;
+    spatial::register_spatial(m)?;
     aligners::register_aligners(m)?;
     examples::register_examples(m)?;
 

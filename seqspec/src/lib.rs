@@ -642,6 +642,7 @@ pub enum Modality {
     Protein,
     ATAC,
     Crispr,
+    Spatial,
 }
 
 impl Modality {
@@ -653,6 +654,7 @@ impl Modality {
             "DNA" => Some(Modality::DNA),
             "TAG" => Some(Modality::Tag),
             "CRISPR" => Some(Modality::Crispr),
+            "SPATIAL" => Some(Modality::Spatial),
             _ => None,
         }
     }
@@ -684,6 +686,7 @@ impl FromStr for Modality {
             "protein" => Ok(Modality::Protein),
             "atac" => Ok(Modality::ATAC),
             "crispr" => Ok(Modality::Crispr),
+            "spatial" => Ok(Modality::Spatial),
             _ => bail!("Invalid modality: {}", s),
         }
     }
@@ -698,6 +701,7 @@ impl std::fmt::Display for Modality {
             Modality::Protein => "protein",
             Modality::ATAC => "atac",
             Modality::Crispr => "crispr",
+            Modality::Spatial => "spatial",
         };
         write!(f, "{}", s)
     }
@@ -883,6 +887,58 @@ impl Serialize for SequenceKit {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn spatial_modality_roundtrip() {
+        let modality = super::Modality::from_str_case_insensitive("SPATIAL")
+            .expect("spatial modality must parse");
+        assert_eq!(modality.to_string(), "spatial");
+        let yaml = serde_yaml::to_string(&modality).unwrap();
+        assert_eq!(
+            serde_yaml::from_str::<super::Modality>(&yaml).unwrap(),
+            modality
+        );
+    }
+
+    #[test]
+    fn spatial_template_extracts_only_cid_umi_and_one_target() -> anyhow::Result<()> {
+        let assay = super::Assay::from_path("../seqspec_templates/stereo_seq_cid25_umi10.yaml")?;
+        for (read, info) in assay.get_segments_by_modality(super::Modality::Spatial) {
+            let len = read.min_len as usize;
+            let record =
+                noodles_fastq::Record::new(Default::default(), vec![b'C'; len], vec![b'I'; len]);
+            let segments = info.split(&record)?;
+            if read.read_id == "R1" {
+                assert_eq!(
+                    segments
+                        .iter()
+                        .filter(|s| s.is_barcode())
+                        .map(|s| s.seq.len())
+                        .collect::<Vec<_>>(),
+                    [25]
+                );
+                assert_eq!(
+                    segments
+                        .iter()
+                        .filter(|s| s.is_umi())
+                        .map(|s| s.seq.len())
+                        .collect::<Vec<_>>(),
+                    [10]
+                );
+                assert!(!segments.iter().any(|s| s.contains_target()));
+            } else {
+                assert_eq!(
+                    segments
+                        .iter()
+                        .filter(|s| s.contains_target())
+                        .map(|s| s.seq.len())
+                        .collect::<Vec<_>>(),
+                    [100]
+                );
+                assert!(!segments.iter().any(|s| s.is_barcode() || s.is_umi()));
+            }
+        }
+        Ok(())
+    }
     use super::*;
 
     const YAML_FILE: &str = "data/10x_rna_atac.yaml";

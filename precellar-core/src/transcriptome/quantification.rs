@@ -1,4 +1,9 @@
-use std::{collections::HashMap, ops::Range, path::PathBuf, sync::mpsc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    ops::Range,
+    path::PathBuf,
+    sync::{mpsc, Arc},
+};
 
 use anndata::{
     data::utils::{from_csr_data, to_csr_data},
@@ -22,6 +27,7 @@ use crate::{
     align::MultiMapR,
     genome::GenomeBaseIndex,
     qc::QcGeneQuant,
+    spatial::{CidMatch, SpatialLayout},
     transcriptome::{GeneCounter, TxAlignment},
 };
 
@@ -31,6 +37,8 @@ pub struct Quantifier {
     chunk_size: usize,
     pub temp_dir: Option<PathBuf>,
     pub num_threads: usize,
+    spatial_layout: Option<Arc<SpatialLayout>>,
+    pub spatial_provenance: String,
 }
 
 impl Quantifier {
@@ -46,7 +54,14 @@ impl Quantifier {
             chunk_size: 10000000,
             num_threads: 16,
             temp_dir: None,
+            spatial_layout: None,
+            spatial_provenance: String::new(),
         })
+    }
+
+    pub fn with_spatial_layout(mut self, layout: Arc<SpatialLayout>) -> Self {
+        self.spatial_layout = Some(layout);
+        self
     }
 
     pub fn quantify<'a, I, P>(
@@ -81,6 +96,7 @@ impl Quantifier {
         let num_cols = self.genes.len();
 
         let mut barcodes = Vec::new();
+        let mut bins = Vec::new();
 
         {
             // Align reads to transcripts
@@ -97,7 +113,10 @@ impl Quantifier {
             });
 
             let mut barcodes_seen = BarcodeTable::default();
-            let sortable_aln = tx_alignments.map(|aln| barcodes_seen.record(aln));
+            let sortable_aln = tx_alignments.map(|aln| match self.spatial_layout.as_deref() {
+                Some(layout) => barcodes_seen.record_spatial(aln, layout),
+                None => Ok(barcodes_seen.record(aln)),
+            });
             let mut runs = sort_runs(sortable_aln, self.chunk_size, self.temp_dir.as_deref())?;
 
             let sty = ProgressStyle::with_template(
@@ -116,14 +135,19 @@ impl Quantifier {
                     let (end, count) = batch_end(&entries, start, self.num_threads * 1_000_000);
                     let range = start..end;
                     let alignments = collect_batch(&mut runs, &entries, range.clone())?;
-                    barcodes.extend(entries[range].iter().map(|entry| entry.name.clone()));
+                    barcodes.extend(
+                        entries[range.clone()]
+                            .iter()
+                            .map(|entry| entry.name.clone()),
+                    );
+                    bins.extend(entries[range].iter().filter_map(|entry| entry.bin));
                     bar.inc(count as u64);
                     start = end;
                     alignments
                 };
                 let counts = {
                     let _span = crate::timing::stage(crate::timing::Stage::CellCount);
-                    self.count_cells(&genome_index, alignments)
+                    self.count_cells(&genome_index, alignments)?
                 };
                 let _span = crate::timing::stage(crate::timing::Stage::WriteCache);
                 umi_cache.add(counts.umi).unwrap();
@@ -140,6 +164,13 @@ impl Quantifier {
             bar.abandon();
         }
 
+        if self.spatial_layout.is_some() {
+            ensure!(
+                !barcodes.is_empty(),
+                "no spatial bins have gene counts; check CID, reference and strandedness"
+            );
+            qc.num_spatial_bins = Some(barcodes.len() as u64);
+        }
         let _span = crate::timing::stage(crate::timing::Stage::WriteDisk);
 
         let umi_count = umi_cache.finish()?.map(|x| {
@@ -192,6 +223,9 @@ impl Quantifier {
             .uns()
             .add("reference_sequences", genome_index.get_chrom_sizes())?;
         adata.set_obs_names(barcodes.into())?;
+        if let Some(layout) = &self.spatial_layout {
+            layout.write_metadata(&adata, &bins, &self.spatial_provenance)?;
+        }
         adata.set_var_names(self.genes.keys().map(|g| g.clone()).collect())?;
         adata.set_var(df!(
             "gene_name" => self.genes.values().map(|g| g.clone()).collect::<Vec<_>>()
@@ -203,32 +237,39 @@ impl Quantifier {
     }
 
     /// Counts a batch of cells, one entry per cell in each returned vector.
-    fn count_cells(&self, index: &GenomeBaseIndex, alignments: Vec<CellAlignments>) -> CellCounts {
-        let per_cell: Vec<_> = crate::threads::run(|| {
+    fn count_cells(
+        &self,
+        index: &GenomeBaseIndex,
+        alignments: Vec<CellAlignments>,
+    ) -> Result<CellCounts> {
+        let per_cell: Result<Vec<_>> = crate::threads::run(|| {
             alignments
                 .into_par_iter()
                 .map(|parts| {
+                    if self.spatial_layout.is_some() {
+                        return count_spatial_row(index, &parts, &self.genes);
+                    }
                     let umi_group =
                         GeneCounter::from_alignments(parts.iter().flatten(), &self.genes);
                     let coverage = index.count_fragments(umi_group.to_fragments());
-                    (
+                    Ok((
                         umi_group.to_counts(),
                         umi_group.to_spliced_counts(),
                         coverage,
-                    )
+                    ))
                 })
                 .collect()
         });
 
         let mut counts = CellCounts::default();
-        for (umi, spliced, coverage) in per_cell {
+        for (umi, spliced, coverage) in per_cell? {
             counts.umi.push(umi);
             counts.spliced.push(spliced.spliced);
             counts.unspliced.push(spliced.unspliced);
             counts.ambiguous.push(spliced.ambiguous);
             counts.coverage.push(coverage);
         }
-        counts
+        Ok(counts)
     }
 }
 
@@ -245,15 +286,48 @@ struct CellCounts {
 #[derive(Default)]
 struct BarcodeTable {
     ids: HashMap<String, u32>,
+    bin_ids: HashMap<(u32, u32), u32>,
     entries: Vec<BarcodeEntry>,
 }
 
 struct BarcodeEntry {
     name: String,
+    bin: Option<(u32, u32)>,
     count: usize,
 }
 
 impl BarcodeTable {
+    fn record_spatial(
+        &mut self,
+        alignment: TxAlignment,
+        layout: &SpatialLayout,
+    ) -> Result<SortableAlignment> {
+        let CidMatch::Position(x, y) =
+            layout.locate(alignment.barcode().unwrap_or_default().as_bytes())
+        else {
+            anyhow::bail!("quantification received a CID not uniquely mapped to layout");
+        };
+        let bin = layout.bin(x, y);
+        let barcode_id = match self.bin_ids.get(&bin) {
+            Some(&id) => id,
+            None => {
+                let id = u32::try_from(self.entries.len())?;
+                self.bin_ids.insert(bin, id);
+                self.entries.push(BarcodeEntry {
+                    name: format!("bin:{}:{}", bin.0, bin.1),
+                    bin: Some(bin),
+                    count: 0,
+                });
+                id
+            }
+        };
+        self.entries[barcode_id as usize].count += 1;
+        Ok(SortableAlignment {
+            barcode_id,
+            alignment,
+        })
+    }
+
     fn record(&mut self, alignment: TxAlignment) -> SortableAlignment {
         let barcode = alignment
             .barcode()
@@ -265,6 +339,7 @@ impl BarcodeTable {
                 self.ids.insert(barcode.to_owned(), id);
                 self.entries.push(BarcodeEntry {
                     name: barcode.to_owned(),
+                    bin: None,
                     count: 0,
                 });
                 id
@@ -355,7 +430,7 @@ fn collect_batch(
 }
 
 fn sort_runs(
-    alignments: impl Iterator<Item = SortableAlignment>,
+    alignments: impl Iterator<Item = Result<SortableAlignment>>,
     chunk_size: usize,
     temp_dir: Option<&std::path::Path>,
 ) -> Result<Vec<SortedRun>> {
@@ -389,7 +464,7 @@ fn sort_runs(
     };
 
     for record in alignments {
-        buffer.push(record);
+        buffer.push(record?);
         if buffer.len() >= chunk_size {
             submit(std::mem::take(&mut buffer));
             in_flight += 1;
@@ -418,6 +493,58 @@ where
     from_csr_data(nrows, ncols, indptr, indices, data).unwrap()
 }
 
+fn count_spatial_row(
+    index: &GenomeBaseIndex,
+    parts: &CellAlignments,
+    genes: &IndexMap<String, String>,
+) -> Result<(Vec<(usize, u32)>, super::SplicedCounts, Vec<(usize, i32)>)> {
+    // shortcut: one bin stays in RAM; stream CID groups if large bins exceed the batch budget.
+    let mut cids = BTreeMap::<&str, Vec<&TxAlignment>>::new();
+    for aln in parts.iter().flatten() {
+        cids.entry(aln.barcode().unwrap()).or_default().push(aln);
+    }
+    let (mut umi, mut spliced, mut unspliced, mut ambiguous) = (
+        BTreeMap::new(),
+        BTreeMap::new(),
+        BTreeMap::new(),
+        BTreeMap::new(),
+    );
+    let mut coverage = BTreeMap::<usize, i32>::new();
+    for group in cids.values() {
+        let counter = GeneCounter::from_alignments(group.iter().copied(), genes);
+        add_counts(&mut umi, counter.to_counts())?;
+        let layers = counter.to_spliced_counts();
+        add_counts(&mut spliced, layers.spliced)?;
+        add_counts(&mut unspliced, layers.unspliced)?;
+        add_counts(&mut ambiguous, layers.ambiguous)?;
+        for (col, count) in index.count_fragments(counter.to_fragments()) {
+            let value = coverage.entry(col).or_default();
+            *value = value
+                .checked_add(count)
+                .ok_or_else(|| anyhow::anyhow!("spatial coverage overflow"))?;
+        }
+    }
+    Ok((
+        umi.into_iter().collect(),
+        super::SplicedCounts {
+            spliced: spliced.into_iter().collect(),
+            unspliced: unspliced.into_iter().collect(),
+            ambiguous: ambiguous.into_iter().collect(),
+        },
+        coverage.into_iter().filter(|(_, v)| *v != 0).collect(),
+    ))
+}
+
+fn add_counts(dest: &mut BTreeMap<usize, u32>, counts: Vec<(usize, u32)>) -> Result<()> {
+    for (gene, count) in counts {
+        let value = dest.entry(gene).or_default();
+        *value = value
+            .checked_add(count)
+            .ok_or_else(|| anyhow::anyhow!("spatial gene count overflow"))?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -431,6 +558,72 @@ mod tests {
             barcode: barcode.into(),
             umi: Some(umi.into()),
         }
+    }
+
+    #[test]
+    fn spatial_quantification_deduplicates_within_cid_not_bin() -> Result<()> {
+        use noodles_sam::header::record::value::{map::ReferenceSequence, Map};
+        let header = Header::builder()
+            .add_reference_sequence("chr1", Map::<ReferenceSequence>::new(100.try_into()?))
+            .build();
+        let index = GenomeBaseIndex::new(&header);
+        let genes = IndexMap::from([("gene1".into(), "Gene1".into())]);
+        let parts = vec![
+            vec![read("CID1", "CCCCCCCCCC"), read("CID2", "CCCCCCCCCC")],
+            vec![read("CID1", "CCCCCCCCCC"), read("CID1", "CCCCCCCCCT")],
+        ];
+        let (counts, layers, coverage) = count_spatial_row(&index, &parts, &genes)?;
+        assert_eq!(counts, [(0, 2)]);
+        assert_eq!(layers.spliced, [(0, 2)]);
+        assert!(layers.unspliced.is_empty() && layers.ambiguous.is_empty());
+        assert!(!coverage.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn spatial_quantification_groups_across_sort_runs_and_checks_overflow() -> Result<()> {
+        use noodles_sam::header::record::value::{map::ReferenceSequence, Map};
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("mask.h5");
+        crate::spatial::test_mask(
+            &path,
+            &[0, 0, 25, 500],
+            (2, 52, 1),
+            &[(0, 1, 1), (1, 49, 2), (0, 50, 3)],
+        )?;
+        let layout = SpatialLayout::stereo_seq(path, 50)?;
+        let mut table = BarcodeTable::default();
+        let cid1 = "CAAAAAAAAAAAAAAAAAAAAAAAA";
+        let cid2 = "TAAAAAAAAAAAAAAAAAAAAAAAA";
+        let cid3 = "GAAAAAAAAAAAAAAAAAAAAAAAA";
+        let mut runs = sort_runs(
+            [cid1, cid2, cid3, cid1, cid2, cid3]
+                .into_iter()
+                .map(|cid| table.record_spatial(read(cid, "CCCCCCCCCC"), &layout)),
+            2,
+            None,
+        )?;
+        assert_eq!(runs.len(), 3);
+        assert_eq!(
+            table
+                .entries
+                .iter()
+                .map(|e| e.name.as_str())
+                .collect::<Vec<_>>(),
+            ["bin:0:0", "bin:1:0"]
+        );
+        let header = Header::builder()
+            .add_reference_sequence("chr1", Map::<ReferenceSequence>::new(100.try_into()?))
+            .build();
+        let index = GenomeBaseIndex::new(&header);
+        let genes = IndexMap::from([("gene1".into(), "Gene1".into())]);
+        let rows = collect_batch(&mut runs, &table.entries, 0..1)?;
+        assert_eq!(count_spatial_row(&index, &rows[0], &genes)?.0, [(0, 2)]);
+        let rows = collect_batch(&mut runs, &table.entries, 1..2)?;
+        assert_eq!(count_spatial_row(&index, &rows[0], &genes)?.0, [(0, 1)]);
+        let mut counts = BTreeMap::from([(0, u32::MAX)]);
+        assert!(add_counts(&mut counts, vec![(0, 1)]).is_err());
+        Ok(())
     }
 
     #[test]
@@ -449,7 +642,7 @@ mod tests {
         let mut runs = sort_runs(
             input
                 .into_iter()
-                .map(|(bc, umi)| table.record(read(bc, umi))),
+                .map(|(bc, umi)| Ok(table.record(read(bc, umi)))),
             2,
             None,
         )?;

@@ -1,0 +1,99 @@
+!Assay
+seqspec_version: 0.3.0
+assay_id: stereo-seq-cid25-umi10
+name: Stereo-seq CID25 UMI10
+doi: Not-specified
+date: 2026-12-09
+description: Stereo-seq spatial RNA, exact CID profile; R1 CID25+UMI10, R2 cDNA100
+modalities: [spatial]
+lib_struct: Not-specified
+library_protocol: Stereo-seq
+library_kit: Custom
+sequence_protocol: MGI
+sequence_kit: Custom
+chemistry_strandedness: null
+sequence_spec:
+- !Read
+  read_id: R1
+  name: CID and UMI
+  modality: spatial
+  primer_id: spatial-read1
+  min_len: 35
+  max_len: 35
+  strand: pos
+  files: []
+- !Read
+  read_id: R2
+  name: cDNA
+  modality: spatial
+  primer_id: spatial-read2
+  min_len: 100
+  max_len: 100
+  strand: neg
+  files: []
+library_spec:
+- !Region
+  region_id: spatial
+  region_type: spatial
+  name: Stereo-seq RNA
+  sequence_type: joined
+  sequence: ""
+  min_len: 137
+  max_len: 137
+  onlist: null
+  regions:
+  - !Region
+    parent_id: spatial
+    region_id: spatial-read1
+    region_type: custom_primer
+    name: R1 sequencing boundary
+    regions: null
+    onlist: null
+    sequence_type: fixed
+    sequence: A
+    min_len: 1
+    max_len: 1
+  - !Region
+    parent_id: spatial
+    region_id: spatial-cid
+    region_type: barcode
+    name: Coordinate barcode
+    regions: null
+    onlist: null
+    sequence_type: random
+    sequence: NNNNNNNNNNNNNNNNNNNNNNNNN
+    min_len: 25
+    max_len: 25
+  - !Region
+    parent_id: spatial
+    region_id: spatial-umi
+    region_type: umi
+    name: UMI
+    regions: null
+    onlist: null
+    sequence_type: random
+    sequence: NNNNNNNNNN
+    min_len: 10
+    max_len: 10
+  - !Region
+    parent_id: spatial
+    region_id: spatial-cdna
+    region_type: cdna
+    name: cDNA
+    regions: null
+    onlist: null
+    sequence_type: random
+    sequence: ""
+    min_len: 100
+    max_len: 100
+  - !Region
+    parent_id: spatial
+    region_id: spatial-read2
+    region_type: custom_primer
+    name: R2 sequencing boundary
+    regions: null
+    onlist: null
+    sequence_type: fixed
+    sequence: T
+    min_len: 1
+    max_len: 1
