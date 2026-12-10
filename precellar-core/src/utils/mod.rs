@@ -1,6 +1,7 @@
 pub mod insertion_extractor;
 mod umi;
 
+#[cfg(feature = "atac")]
 pub(crate) use umi::get_directional_umi_mapping;
 
 use std::ops::Range;
@@ -14,7 +15,7 @@ use std::thread::JoinHandle;
 
 /// PrefetchIterator allows for prefetching items from an iterator into a buffer.
 pub struct PrefetchIterator<T> {
-    rx: Receiver<T>,
+    rx: Option<Receiver<T>>,
     // Keep the thread handle so we can join on Drop (nice for deterministic cleanup).
     handle: Option<JoinHandle<()>>,
 }
@@ -34,7 +35,7 @@ impl<T: Send + 'static> PrefetchIterator<T> {
             }
         });
         Self {
-            rx: receiver,
+            rx: Some(receiver),
             handle: Some(handle),
         }
     }
@@ -44,13 +45,14 @@ impl<T: Send + 'static> Iterator for PrefetchIterator<T> {
     type Item = T;
 
     fn next(&mut self) -> Option<Self::Item> {
-        self.rx.recv().ok()
+        self.rx.as_ref()?.recv().ok()
     }
 }
 
 impl<T> Drop for PrefetchIterator<T> {
     fn drop(&mut self) {
-        // Dropping rx will cause the producer to exit; join the thread to avoid detach.
+        // Disconnect before joining: the producer may be blocked in send.
+        drop(self.rx.take());
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
         }

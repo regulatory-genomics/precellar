@@ -452,3 +452,12 @@ print(atac_qc)
 ```
 
 </details>
+
+## Optional Hi-C
+
+`pip install 'precellar[hic]'` installs the optional native Hi-C backend.
+Use `from precellar import hic; hic.run(config)` for FASTQ or seqspec inputs.
+See [Hi-C configuration and supported profiles](docs/hic.md).
+
+Precellar consumes the shared Rust `hic-tailor-core`; the complete standalone
+hic-tailor Python/CLI product and bulk pipeline remain independent.
