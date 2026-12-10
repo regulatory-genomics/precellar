@@ -9,6 +9,7 @@ use anyhow::{bail, ensure, Result};
 pub use bwa_mem2::BurrowsWheelerAligner;
 pub use minibwa::{Index as MiniBwaIndex, MiniBwaSR, Options as MiniBwaOptions};
 use noodles_sam::alignment::Record;
+#[cfg(feature = "rna")]
 pub use star_aligner::StarAligner;
 
 use log;
@@ -360,6 +361,7 @@ impl Aligner for MiniBwaSR {
     }
 }
 
+#[cfg(feature = "rna")]
 impl Aligner for StarAligner {
     fn header(&self) -> sam::Header {
         self.get_header().clone()
@@ -623,6 +625,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires a prebuilt STAR index in PRECELLAR_TEST_STAR_INDEX"]
+    #[cfg(feature = "rna")]
     fn star_smoke_preserves_mixed_single_end_slots() {
         let index = std::env::var_os("PRECELLAR_TEST_STAR_INDEX")
             .expect("PRECELLAR_TEST_STAR_INDEX must point to a prebuilt STAR index");

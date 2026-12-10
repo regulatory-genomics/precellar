@@ -1,0 +1,14 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "precellar-hic"
+version = "0.6.0"
+description = "Optional native Hi-C backend for precellar"
+requires-python = ">=3.10,<3.15"
+license = {text = "MIT"}
+
+[tool.maturin]
+features = ["pyo3/extension-module"]
+module-name = "precellar_hic"

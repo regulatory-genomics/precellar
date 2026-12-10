@@ -73,6 +73,7 @@ impl GenomeBaseIndex {
         Some(start as usize..end as usize)
     }
 
+    #[cfg(feature = "rna")]
     pub fn to_index(&self) -> anndata::data::index::Index {
         self.chrom_sizes()
             .map(|(chrom, length)| {

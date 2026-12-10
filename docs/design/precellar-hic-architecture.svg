@@ -1,0 +1,105 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1680" height="1370" viewBox="0 0 1680 1370" role="img" aria-labelledby="title description">
+  <title id="title">Precellar 与完整 hic-tailor 产品共享轻量 Rust core</title>
+  <desc id="description">目标架构。保留 hic-tailor 的 standalone Python、CLI、fasterp 和完整 bulk pipeline。提取 hic-tailor-core 供 precellar 和现有 hic-tailor 产品共同使用。core 默认构建不带应用和格式依赖；需要现有 stitch 语义的消费者启用 fasterp-backed stitch feature。hic-columnar 不进入共享 core，但完整产品的现有存储查询功能在等价替代前保留。</desc>
+  <defs>
+    <style>
+      text { font-family: "Noto Sans CJK SC", "Noto Sans CJK TC", "Microsoft YaHei", sans-serif; fill: #172b40; }
+      .title { font-size: 42px; font-weight: 700; letter-spacing: -1px; }
+      .subtitle { font-size: 22px; fill: #536579; }
+      .section { font-size: 16px; font-weight: 700; letter-spacing: 1px; }
+      .heading { font-size: 28px; font-weight: 700; }
+      .label { font-size: 22px; font-weight: 600; }
+      .body { font-size: 20px; }
+      .small { font-size: 17px; fill: #536579; }
+      .mono { font-family: "DejaVu Sans Mono", monospace; font-size: 21px; }
+      .blue { fill: #265bb5; }
+      .amber { fill: #a05219; }
+      .teal { fill: #087f78; }
+      .flow { fill: none; stroke: #546d85; stroke-width: 2.5; marker-end: url(#arrow); }
+      .dependency { fill: none; stroke: #087f78; stroke-width: 2.5; stroke-dasharray: 6 4; marker-end: url(#core-arrow); }
+    </style>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M 1 1 L 9 5 L 1 9 Z" fill="#546d85"/></marker>
+    <marker id="core-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M 1 1 L 9 5 L 1 9 Z" fill="#087f78"/></marker>
+  </defs>
+  <rect width="1680" height="1370" fill="#f5f7fa"/>
+  <text x="48" y="65" class="title">Precellar × hic-tailor</text>
+  <text x="48" y="102" class="subtitle">共享 core，保留完整产品；精简集成依赖，保持 bulk 功能</text>
+  <rect x="1340" y="34" width="292" height="43" rx="21" fill="#e7edf4"/>
+  <text x="1486" y="62" text-anchor="middle" class="small" font-weight="700">目标架构 · 接入验证中</text>
+
+  <rect x="48" y="130" width="760" height="184" rx="18" fill="#ffffff" stroke="#b9cde9"/>
+  <rect x="872" y="130" width="760" height="184" rx="18" fill="#ffffff" stroke="#e5c6a9"/>
+  <text x="72" y="167" class="section blue">PRECELLAR 安装入口</text>
+  <text x="72" y="211" class="mono blue">pip install 'precellar[hic]'</text>
+  <text x="72" y="253" class="body">precellar + 可选 native adapter</text>
+  <text x="72" y="287" class="small">仅 RNA/ATAC：pip install precellar</text>
+  <text x="896" y="167" class="section amber">HIC-TAILOR 独立产品 · 保留</text>
+  <text x="896" y="211" class="mono amber">import hic_tailor</text>
+  <text x="896" y="253" class="body">现有 Python API + CLI</text>
+  <text x="896" y="287" class="small">完整 bulk / 既有 sc 功能、默认行为与输出契约保持</text>
+
+  <!-- Two application products remain, each with its own supported input/output contract. -->
+  <rect x="48" y="346" width="760" height="470" rx="18" fill="#edf3fc" stroke="#b9cde9"/>
+  <rect x="872" y="346" width="760" height="470" rx="18" fill="#fff3e8" stroke="#e5c6a9"/>
+  <text x="72" y="388" class="heading blue">precellar-core / Hi-C runtime</text>
+  <text x="896" y="388" class="heading amber">hic-tailor / full runtime</text>
+
+  <rect x="72" y="416" width="712" height="70" rx="10" fill="#ffffff" stroke="#c8d8ec"/>
+  <text x="428" y="448" text-anchor="middle" class="label">seqspec · FASTQ / SeqArc</text>
+  <text x="428" y="475" text-anchor="middle" class="small">FastqPlan / barcode / UMI / read QC</text>
+  <rect x="896" y="416" width="712" height="70" rx="10" fill="#ffffff" stroke="#e4cdb7"/>
+  <text x="1252" y="448" text-anchor="middle" class="label">既有 Python / CLI → 统一 runner</text>
+  <text x="1252" y="475" text-anchor="middle" class="small">保留输入、参数、错误处理与现有功能</text>
+
+  <path d="M 428 486 V 511" class="flow"/>
+  <path d="M 1252 486 V 511" class="flow"/>
+  <rect x="72" y="518" width="712" height="70" rx="10" fill="#ffffff" stroke="#c8d8ec"/>
+  <text x="428" y="550" text-anchor="middle" class="label">按协议执行 preprocessing / stitch</text>
+  <text x="428" y="577" text-anchor="middle" class="small">需要的算法必须启用，不能为减依赖静默跳过</text>
+  <rect x="896" y="518" width="712" height="70" rx="10" fill="#ffffff" stroke="#e4cdb7"/>
+  <text x="1252" y="550" text-anchor="middle" class="label amber">fasterp preprocessing + stitch · 保留</text>
+  <text x="1252" y="577" text-anchor="middle" class="small">复用现有实现，不 vendor，不另写替代系统</text>
+
+  <path d="M 428 588 V 613" class="flow"/>
+  <path d="M 1252 588 V 613" class="flow"/>
+  <rect x="72" y="620" width="712" height="70" rx="10" fill="#ffffff" stroke="#c8d8ec"/>
+  <text x="428" y="652" text-anchor="middle" class="label">共享 aligner + Hi-C 参数</text>
+  <text x="428" y="679" text-anchor="middle" class="small">调用 core：digestion / parse / classify / dedup</text>
+  <rect x="896" y="620" width="712" height="70" rx="10" fill="#ffffff" stroke="#e4cdb7"/>
+  <text x="1252" y="652" text-anchor="middle" class="label">现有比对 backend + 同一份 core</text>
+  <text x="1252" y="679" text-anchor="middle" class="small">只收敛重复算法与内部编排，bulk 语义不变</text>
+
+  <path d="M 428 690 V 715" class="flow"/>
+  <path d="M 1252 690 V 715" class="flow"/>
+  <rect x="72" y="722" width="712" height="70" rx="10" fill="#ffffff" stroke="#c8d8ec"/>
+  <text x="428" y="754" text-anchor="middle" class="label">应用层排序 / sinks / report</text>
+  <text x="428" y="781" text-anchor="middle" class="small">.pairs · 可扩展的输出 adapter · cell/sample identity</text>
+  <rect x="896" y="722" width="712" height="70" rx="10" fill="#ffffff" stroke="#e4cdb7"/>
+  <text x="1252" y="754" text-anchor="middle" class="label">既有输出与查询能力 · 保留</text>
+  <text x="1252" y="781" text-anchor="middle" class="small">pairs / Parquet / UCF；hic-columnar 留在现用外层路径</text>
+
+  <!-- Dashed arrows show application dependencies on the shared Rust core. -->
+  <path d="M 428 816 V 897" class="dependency"/>
+  <path d="M 1252 816 V 897" class="dependency"/>
+  <text x="72" y="858" class="small">按所声明的协议选择 core features</text>
+  <text x="896" y="858" class="small">完整 bulk 产品启用 core + stitch</text>
+
+  <rect x="48" y="904" width="1584" height="226" rx="18" fill="#eaf7f4" stroke="#aed5cd"/>
+  <text x="72" y="945" class="heading teal">hic-tailor-core</text>
+  <text x="360" y="945" class="body">Rust 共享内核 · 算法只有一份 · 不依赖上层产品</text>
+  <rect x="72" y="969" width="936" height="135" rx="10" fill="#ffffff" stroke="#c5ded8"/>
+  <text x="96" y="1004" class="label teal">默认 core：类型与纯计算</text>
+  <text x="96" y="1043" class="body">types / digestion / parse / classify / cell-aware dedup / QC</text>
+  <text x="96" y="1080" class="small">无 Python、CLI、fasterp、hic-columnar、格式 I/O 或应用运行时</text>
+  <rect x="1032" y="969" width="576" height="135" rx="10" fill="#ffffff" stroke="#c5ded8"/>
+  <text x="1056" y="1004" class="label teal">可选 stitch feature</text>
+  <text x="1056" y="1043" class="body">启用既有 fasterp-backed 实现</text>
+  <text x="1056" y="1080" class="small">需要该语义的消费者启用；默认 core 保持轻量</text>
+
+  <rect x="48" y="1162" width="1584" height="148" rx="18" fill="#ffffff" stroke="#d8e0e9"/>
+  <text x="72" y="1197" class="section">边界与验收</text>
+  <text x="72" y="1233" class="body">Precellar 集成不依赖 bulk Python wrapper 或 hic-columnar；所需算法依赖按真实功能启用。</text>
+  <text x="72" y="1271" class="body">完整 hic-tailor 的 Python、fasterp、bulk 及现有格式功能必须回归通过，才能称重构完成。</text>
+  <text x="48" y="1348" class="small">实线：应用数据流。虚线：共享 core 依赖。图示为目标架构，非已完成的实现。</text>
+  <text x="1632" y="1348" text-anchor="end" class="small">DESIGN v4 · 2026-12-10</text>
+</svg>

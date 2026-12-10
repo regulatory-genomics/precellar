@@ -19,9 +19,14 @@ requires-python = ">=3.10, <3.15"
 dependencies = ["pooch>=1, <2"]
 dynamic = ["version"]
 
+[project.optional-dependencies]
+hic = ["precellar-hic==0.6.0"]
+
 [tool.maturin]
 features = ["pyo3/extension-module"]
 manifest-path = "Cargo.toml"
+python-source = "python"
+module-name = "precellar.precellar"
 
 [project.urls]
 Homepage = "https://lab.kaizhang.org/precellar/"

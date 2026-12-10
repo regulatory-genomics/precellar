@@ -1,8 +1,11 @@
 use crate::align::{AnnotatedFastq, MultiMap};
+#[cfg(feature = "atac")]
 use crate::fragment::Fragment;
+#[cfg(feature = "rna")]
 use crate::transcriptome::TxAlignment;
 
 use anyhow::Result;
+#[cfg(feature = "atac")]
 use bed_utils::bed::BEDLike;
 use noodles_sam as sam;
 use noodles_sam::alignment::{record::data::field::tag::Tag, Record};
@@ -372,6 +375,7 @@ impl QcAlign {
 }
 
 #[derive(Debug, Clone, Default)]
+#[cfg(feature = "atac")]
 pub struct QcFragment {
     mito_dna: HashSet<String>,
     num_pcr_duplicates: u64,
@@ -380,6 +384,7 @@ pub struct QcFragment {
     num_frag_single: u64, // Flanking single nucleosome fragments (147-294 bp)
 }
 
+#[cfg(feature = "atac")]
 impl From<QcFragment> for Value {
     fn from(qc: QcFragment) -> Self {
         json!({
@@ -391,6 +396,7 @@ impl From<QcFragment> for Value {
     }
 }
 
+#[cfg(feature = "atac")]
 impl QcFragment {
     pub fn add_mito_dna<S: Into<String>>(&mut self, mito_dna: S) {
         self.mito_dna.insert(mito_dna.into());
@@ -411,6 +417,7 @@ impl QcFragment {
 }
 
 #[derive(Debug, Default)]
+#[cfg(feature = "rna")]
 pub struct QcGeneQuant {
     total_raw_count: u64,
     num_antisense: u64,
@@ -427,6 +434,7 @@ pub struct QcGeneQuant {
     pub(crate) num_ambiguous: u64,
 }
 
+#[cfg(feature = "rna")]
 impl Extend<Self> for QcGeneQuant {
     fn extend<T: IntoIterator<Item = Self>>(&mut self, iter: T) {
         for qc in iter {
@@ -447,6 +455,7 @@ impl Extend<Self> for QcGeneQuant {
     }
 }
 
+#[cfg(feature = "rna")]
 impl QcGeneQuant {
     pub fn update(&mut self, alignment: Option<&TxAlignment>) {
         self.total_raw_count += 1;
@@ -471,6 +480,7 @@ impl QcGeneQuant {
     }
 }
 
+#[cfg(feature = "rna")]
 impl From<QcGeneQuant> for Value {
     fn from(qc: QcGeneQuant) -> Self {
         let num_transcriptomic = qc.num_exonic + qc.num_intronic + qc.num_mix + qc.num_spanning;
@@ -711,6 +721,7 @@ mod tests {
 
     /// Counting in two halves and merging must equal counting in one pass.
     #[test]
+    #[cfg(feature = "rna")]
     fn gene_quant_qc_merge_equals_single_pass() {
         let alignments = [
             None,

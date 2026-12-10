@@ -10,6 +10,7 @@ repository = "https://github.com/regulatory-genomics/precellar"
 
 [workspace]
 members = ["seqspec", "precellar-core"]
+exclude = ["packages/precellar-hic"]
 resolver = "2"
 
 [workspace.dependencies]
@@ -18,6 +19,7 @@ precellar = { package = "precellar-core", path = "precellar-core" }
 
 [lib]
 name = "precellar"
+path = "src/lib.rs"
 crate-type = ["cdylib"]
 
 [dependencies]

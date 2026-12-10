@@ -6,33 +6,33 @@ edition = "2021"
 [dependencies]
 anyhow = "1.0"
 aho-corasick = "1.1"
-anndata = "0.7"
-anndata-hdf5 = "0.5.3"
-bed-utils = { git = "https://github.com/kaizhang/bed-utils.git", rev="c7e7c80c7dcd61afbd6b296ac70552b9f439d9ce" }
+anndata = { version = "0.7", optional = true }
+anndata-hdf5 = { version = "0.5.3", optional = true }
+bed-utils = { git = "https://github.com/kaizhang/bed-utils.git", rev="c7e7c80c7dcd61afbd6b296ac70552b9f439d9ce", optional = true }
 bwa-mem2 = { git = "https://github.com/regulatory-genomics/bwa-mem2-rust.git", rev = "912696065a6f848a1365d9d04b89a65959a44883" }
 minibwa = { git = "https://github.com/regulatory-genomics/minibwa-rs.git", rev = "22b2d201901c39b7b2cb096acd2a486dcce0c375" }
-star-aligner = { git = "https://github.com/regulatory-genomics/star-aligner", rev = "ff62b1d7d6ccbade4396398960ffcb1eb3d629e7" }
+star-aligner = { git = "https://github.com/regulatory-genomics/star-aligner", rev = "ff62b1d7d6ccbade4396398960ffcb1eb3d629e7", optional = true }
 minimap2 = { git = "https://github.com/PPSherry/minimap2-rs.git", rev = "2b9b4f3880c08181dc9a17093b3fc29a5f898caa" }
 smallvec = "1.15"
-sshash-lib = "=0.6.1"
 bstr = "1.12"
 itertools = "0.15"
 indexmap = "2.11"
 log = "0.4"
 lexical = "7.0"
-nalgebra-sparse = "0.11"
+nalgebra-sparse = { version = "0.11", optional = true }
 noodles-core = "=0.18.0"
 noodles-fastq = { version = "=0.21.0", features = ["async"] }
-noodles-gff = "=0.52.0"
-noodles-gtf = "=0.47.0"
+noodles-gff = { version = "=0.52.0", optional = true }
+noodles-gtf = { version = "=0.47.0", optional = true }
 noodles-sam = { version = "=0.79.0", features = ["async"] }
-polars = "0.53"
+polars = { version = "0.53", optional = true }
 rayon = "1.11"
 bitcode = "0.6"
 serde_json = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+hic-tailor-core = { git = "ssh://git@github.com/regulatory-genomics/hic_tailor.git", rev = "73df1293fe791f3ec9c45c90d87afb11eecc8cc8", optional = true }
 seqspec = { workspace = true }
 regex = "1.11"
-roers = "0.4.0"
 env_logger = "0.11"
 rand = "0.9.0"
 indicatif = "0.18"
@@ -44,5 +44,9 @@ tikv-jemallocator = { version = "=0.5.4", optional = true }
 flate2 = "1.1"
 
 [features]
-default = []
+default = ["rna", "atac"]
+rna = ["atac", "dep:anndata", "dep:anndata-hdf5", "dep:nalgebra-sparse", "dep:star-aligner", "dep:noodles-gff", "dep:noodles-gtf"]
+atac = ["dep:bed-utils", "dep:polars"]
+hic = ["dep:hic-tailor-core"]
+hic-stitch = ["hic", "hic-tailor-core/stitch"]
 jemalloc = ["tikv-jemallocator"]
