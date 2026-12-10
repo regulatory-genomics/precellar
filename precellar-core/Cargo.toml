@@ -30,7 +30,7 @@ rayon = "1.11"
 bitcode = "0.6"
 serde_json = "1.0"
 serde = { version = "1.0", features = ["derive"] }
-hic-tailor-core = { path = "../../../hic_tailor/hic-tailor-core", optional = true }
+hic-tailor-core = { git = "ssh://git@github.com/regulatory-genomics/hic_tailor.git", rev = "73df1293fe791f3ec9c45c90d87afb11eecc8cc8", optional = true }
 seqspec = { workspace = true }
 regex = "1.11"
 env_logger = "0.11"

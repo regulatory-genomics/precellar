@@ -66,9 +66,8 @@ failure. `max_component_records=1000000` bounds pending geometric components;
 exceeding it fails explicitly without changing deduplication semantics or
 publishing partial output.
 
-For local development, check out hic-tailor at
-`../../../hic_tailor` relative to `precellar-core` (the existing project layout).
-The path dependency points to the single shared source tree. Maturin source
-distributions must bundle that dependency; a public Git revision can replace
-the development path after the core is published. Build the base wheel at the
-repository root and the optional wheel in `packages/precellar-hic`.
+Rust builds fetch `hic-tailor-core` from the fixed hic-tailor Git revision in
+`precellar-core/Cargo.toml`; no sibling checkout is required. The core repository
+is currently private, so source builds require GitHub SSH credentials with read
+access. Installing a built wheel does not fetch Rust sources. Build the base
+wheel at the repository root and the optional wheel in `packages/precellar-hic`.
