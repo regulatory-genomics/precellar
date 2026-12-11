@@ -62,6 +62,19 @@ pub struct BarcodeAnalyzer {
 }
 
 impl BarcodeAnalyzer {
+    /// Spatial CID validity comes from the chip, not an observed-barcode census.
+    pub(crate) fn passthrough(assay: &Assay, modality: Modality) -> Self {
+        Self {
+            whitelists: IndexMap::new(),
+            rc_regions: HashSet::new(),
+            contains_umi: assay
+                .get_segments_by_modality(modality)
+                .any(|(_, info)| info.iter().any(|x| x.is_umi())),
+            num_reads: 0,
+            barcode_correct_options: None,
+        }
+    }
+
     pub fn new(assay: &Assay, modality: Modality) -> Self {
         // Determine if the assay contains UMI segments for the given modality
         let contains_umi = assay

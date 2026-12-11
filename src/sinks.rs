@@ -14,16 +14,14 @@ use seqspec::{
     utils::{create_file, Compression},
     ChemistryStrandedness, Modality,
 };
-use std::{
-    path::PathBuf,
-    str::FromStr,
-};
+use std::{path::PathBuf, str::FromStr, sync::Arc};
 
 pub(crate) struct AlignmentContext {
     pub(crate) num_threads: u16,
     pub(crate) mito_dna: Vec<String>,
     pub(crate) temp_dir: Option<PathBuf>,
     pub(crate) transcript_annotator: Option<precellar::transcriptome::TxAligner>,
+    pub(crate) spatial_provenance: Option<String>,
 }
 
 pub(crate) struct OutputReport {
@@ -32,6 +30,10 @@ pub(crate) struct OutputReport {
 }
 
 pub(crate) trait AlignmentSink {
+    fn spatial_layout(&self) -> Option<&Arc<precellar::spatial::SpatialLayout>> {
+        None
+    }
+
     fn needs_transcriptome(&self) -> bool {
         false
     }
@@ -79,7 +81,7 @@ fn parse_strandedness(
     }
     if let Some(strandedness) = assays[0].chemistry_strandedness {
         Ok(Some(strandedness))
-    } else if modality == Modality::RNA {
+    } else if matches!(modality, Modality::RNA | Modality::Spatial) {
         bail!("strandedness must be provided for RNA gene quantification")
     } else {
         Ok(None)
@@ -296,13 +298,19 @@ impl AlignmentSink for FragmentsSink {
     }
 }
 
-#[pyclass(module = "precellar.sinks", name = "GeneQuantificationSink")]
+#[pyclass(
+    module = "precellar.sinks",
+    name = "GeneQuantificationSink",
+    skip_from_py_object
+)]
+#[derive(Clone)]
 pub(crate) struct GeneQuantificationSink {
-    output: PathBuf,
+    pub(crate) output: PathBuf,
     strandedness: Option<String>,
     annotation_source: Option<AnnotationSource>,
     micro_intron_length: Option<u64>,
     junction_tolerance: Option<u64>,
+    layout: Option<Arc<precellar::spatial::SpatialLayout>>,
 }
 
 #[pymethods]
@@ -341,8 +349,12 @@ impl GeneQuantificationSink {
     ///     entirely. Set by sequencing chemistry: 4 for PacBio, 6 for ONT.
     ///     Only inner edges are affected -- transcript ends are always exempt.
     ///     Defaults to 0 (exact matching), which suits short reads.
+    /// layout : precellar.spatial.SpatialLayout, optional
+    ///     Spatial RNA output grid. Requires modality="spatial"; validates CID
+    ///     before alignment and sums per-CID molecule counts into bins.
+    ///     Spatial output never overwrites an existing file.
     #[new]
-    #[pyo3(signature = (output, *, strandedness=None, transcriptome_index=None, gtf=None, micro_intron_length=None, junction_tolerance=None))]
+    #[pyo3(signature = (output, *, strandedness=None, transcriptome_index=None, gtf=None, micro_intron_length=None, junction_tolerance=None, layout=None))]
     fn new(
         output: PathBuf,
         strandedness: Option<String>,
@@ -350,6 +362,7 @@ impl GeneQuantificationSink {
         gtf: Option<PathBuf>,
         micro_intron_length: Option<u64>,
         junction_tolerance: Option<u64>,
+        layout: Option<PyRef<'_, crate::spatial::SpatialLayout>>,
     ) -> Result<Self> {
         // Fail at construction time rather than after the alignment setup has
         // already run.
@@ -370,11 +383,16 @@ impl GeneQuantificationSink {
             annotation_source,
             micro_intron_length,
             junction_tolerance,
+            layout: layout.map(|l| l.0.clone()),
         })
     }
 }
 
 impl AlignmentSink for GeneQuantificationSink {
+    fn spatial_layout(&self) -> Option<&Arc<precellar::spatial::SpatialLayout>> {
+        self.layout.as_ref()
+    }
+
     fn needs_transcriptome(&self) -> bool {
         true
     }
@@ -425,6 +443,10 @@ impl AlignmentSink for GeneQuantificationSink {
         let mut quantifier = Quantifier::new(annotator)?;
         quantifier.num_threads = context.num_threads as usize;
         quantifier.temp_dir = context.temp_dir.clone();
+        if let Some(layout) = &self.layout {
+            quantifier = quantifier.with_spatial_layout(layout.clone());
+            quantifier.spatial_provenance = context.spatial_provenance.clone().unwrap_or_default();
+        }
         let quant_qc = quantifier.quantify(header, alignments, self.output.clone())?;
         Ok(Some(OutputReport {
             name: "gene_quantification".to_owned(),

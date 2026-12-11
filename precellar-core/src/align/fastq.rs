@@ -170,7 +170,7 @@ impl FastqPlan {
         }
         let num_records = reader.num_records();
         let paired_end = reader.is_paired_end()?;
-        let n_reads = if has_long_read {
+        let n_reads = if has_long_read || num_records == 0 {
             "unknown".to_string()
         } else {
             reader
@@ -206,8 +206,16 @@ impl FastqPlan {
                 info!(">>>Processing assay {}/{}<<<", i + 1, num_assays);
             }
 
+            if self.modality == Modality::Spatial {
+                crate::spatial::validate_assay(assay)?;
+                anyhow::ensure!(
+                    self.sequencing_type != Some(AssayType::LongRead),
+                    "spatial processing supports short-read assays only"
+                );
+            }
             let assay_type = match self.sequencing_type {
                 Some(sequencing_type) => sequencing_type,
+                None if self.modality == Modality::Spatial => AssayType::ShortRead,
                 None => assay.detect_assay_type(&self.modality).with_context(|| {
                     format!(
                         "failed to detect assay type for assay '{}' and modality {}",
@@ -270,9 +278,13 @@ impl FastqPlan {
 
             let barcode_processor = match assay_type {
                 AssayType::ShortRead => {
-                    let mut barcode_analyzer = BarcodeAnalyzer::new(assay, self.modality);
+                    let mut barcode_analyzer = if self.modality == Modality::Spatial {
+                        BarcodeAnalyzer::passthrough(assay, self.modality)
+                    } else {
+                        BarcodeAnalyzer::new(assay, self.modality)
+                    };
                     barcode_analyzer.summary();
-                    if correct_barcode {
+                    if correct_barcode && self.modality != Modality::Spatial {
                         barcode_analyzer.barcode_correct_options = Some(BarcodeCorrectOptions {
                             bc_confidence_threshold: self.barcode_config.confidence_threshold,
                             max_mismatch: self.barcode_config.max_mismatch,
@@ -1469,6 +1481,32 @@ fn strip_fq_suffix(record: &mut fastq::Record) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn spatial_fastq_build_does_not_prescan_barcodes() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut assay =
+            seqspec::Assay::from_path("../seqspec_templates/stereo_seq_cid25_umi10.yaml")?;
+        for (id, len) in [("R1", 35), ("R2", 100)] {
+            let path = dir.path().join(format!("{id}.fq"));
+            // A second malformed record would fail any full barcode pre-scan.
+            std::fs::write(
+                &path,
+                format!(
+                    "@one\n{}\n+\n{}\nmalformed\n",
+                    "C".repeat(len),
+                    "I".repeat(len)
+                ),
+            )?;
+            assay.sequence_spec.get_mut(id).unwrap().files =
+                Some(vec![seqspec::File::from_fastq(path, false)?]);
+        }
+        let execution = super::FastqPlan::new(vec![assay], seqspec::Modality::Spatial)
+            .with_sequencing_type(seqspec::AssayType::ShortRead)
+            .build(true, 1000)?;
+        assert_eq!(execution.num_records(), 0);
+        assert!(!execution.is_paired_end());
+        Ok(())
+    }
     use super::*;
 
     use crate::qc::Metric;

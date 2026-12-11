@@ -297,8 +297,7 @@ impl Aligner for AlignerRef<'_> {
         The path to the STAR index directory.
 */
 #[pyclass(name = "Star")]
-#[repr(transparent)]
-pub struct STAR(StarAligner);
+pub struct STAR(StarAligner, pub(crate) PathBuf);
 
 impl Deref for STAR {
     type Target = StarAligner;
@@ -322,8 +321,8 @@ impl STAR {
         text_signature = "(index_path)",
     )]
     pub fn new(index_path: PathBuf) -> Result<Self> {
-        let opts = StarOpts::new(index_path).with_sam_attributes("NH HI AS nM");
-        Ok(STAR(StarAligner::new(opts)?))
+        let opts = StarOpts::new(&index_path).with_sam_attributes("NH HI AS nM");
+        Ok(STAR(StarAligner::new(opts)?, index_path))
     }
 }
 

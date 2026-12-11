@@ -425,6 +425,7 @@ pub struct QcGeneQuant {
     pub(crate) num_spliced: u64,
     pub(crate) num_unspliced: u64,
     pub(crate) num_ambiguous: u64,
+    pub(crate) num_spatial_bins: Option<u64>,
 }
 
 impl Extend<Self> for QcGeneQuant {
@@ -443,6 +444,9 @@ impl Extend<Self> for QcGeneQuant {
             self.num_spliced += qc.num_spliced;
             self.num_unspliced += qc.num_unspliced;
             self.num_ambiguous += qc.num_ambiguous;
+            if let Some(n) = qc.num_spatial_bins {
+                *self.num_spatial_bins.get_or_insert(0) += n;
+            }
         }
     }
 }
@@ -484,7 +488,7 @@ impl From<QcGeneQuant> for Value {
             "frac_discordant": qc.num_discordant as f64 / qc.total_raw_count as f64,
             "frac_antisense": qc.num_antisense as f64 / qc.total_raw_count as f64,
         });
-        json!({
+        let mut result = json!({
             "frac_transcriptomic": num_transcriptomic as f64 / qc.total_raw_count as f64,
             "mapping": mapping,
             "quantification": {
@@ -494,7 +498,11 @@ impl From<QcGeneQuant> for Value {
                 "frac_unspliced": qc.num_unspliced as f64 / qc.num_unique_umi as f64,
                 "frac_ambiguous": qc.num_ambiguous as f64 / qc.num_unique_umi as f64,
             },
-        })
+        });
+        if let Some(n) = qc.num_spatial_bins {
+            result["quantification"]["num_spatial_bins"] = n.into();
+        }
+        result
     }
 }
 
