@@ -557,7 +557,7 @@ pub struct TxAligner {
 }
 
 impl TxAligner {
-    /// Creates a new `AlignmentAnnotator` with the provided transcripts.
+    /// Creates a transcript aligner with the provided transcripts.
     pub fn new(
         transcripts: impl IntoIterator<Item = Transcript>,
         header: sam::Header,
@@ -581,6 +581,10 @@ impl TxAligner {
         self
     }
 
+    pub(crate) fn opts(&self) -> &TxAlignOpts {
+        &self.opts
+    }
+
     pub fn transcripts(&self) -> impl Iterator<Item = &Transcript> {
         self.transcripts.iter().map(|(_, t)| t)
     }
@@ -590,6 +594,30 @@ impl TxAligner {
         &'a self,
         data: impl IntoIterator<Item = Vec<(Option<MultiMapR>, Option<MultiMapR>)>> + 'a,
         qc: &'a mut QcGeneQuant,
+    ) -> impl Iterator<Item = Option<TxAlignment>> + 'a {
+        self.align_inner(data, qc, None)
+    }
+
+    /// Annotates each batch lazily in parallel, updating `qc` and recording the
+    /// effective strandedness (configured, or detected from the first nonempty
+    /// batch; `Unstranded` if auto-detection sees no reads).
+    pub(crate) fn align_with_strandedness<'a>(
+        &'a self,
+        data: impl IntoIterator<Item = Vec<(Option<MultiMapR>, Option<MultiMapR>)>> + 'a,
+        qc: &'a mut QcGeneQuant,
+        resolved_strandedness: &'a mut ChemistryStrandedness,
+    ) -> impl Iterator<Item = Option<TxAlignment>> + 'a {
+        *resolved_strandedness = self
+            .strandedness
+            .unwrap_or(ChemistryStrandedness::Unstranded);
+        self.align_inner(data, qc, Some(resolved_strandedness))
+    }
+
+    fn align_inner<'a>(
+        &'a self,
+        data: impl IntoIterator<Item = Vec<(Option<MultiMapR>, Option<MultiMapR>)>> + 'a,
+        qc: &'a mut QcGeneQuant,
+        mut resolved_strandedness: Option<&'a mut ChemistryStrandedness>,
     ) -> impl Iterator<Item = Option<TxAlignment>> + 'a {
         fn helper<'a>(
             tx_aligner: &'a TxAligner,
@@ -616,17 +644,27 @@ impl TxAligner {
             // The transcriptome annotation of one batch runs eagerly inside the
             // closure, so the span covers exactly this batch.
             let _span = timing::stage(Stage::TxAlign);
-            if strandedness.is_none() {
-                warn!("Strandedness not provided, detecting from data ...");
-                strandedness = Some(self.detect_strandedness(&recs));
+            if recs.is_empty() {
+                return Vec::new();
             }
-            let strandedness = strandedness.unwrap();
+            let current_strandedness = match strandedness {
+                Some(configured) => configured,
+                None => {
+                    warn!("Strandedness not provided, detecting from data ...");
+                    let detected = self.detect_strandedness(&recs);
+                    strandedness = Some(detected);
+                    if let Some(slot) = resolved_strandedness.as_deref_mut() {
+                        *slot = detected;
+                    }
+                    detected
+                }
+            };
             // Each chunk counts its own QC; the parts are summed in input order.
             let parts: Vec<_> = crate::threads::run(|| {
                 recs.par_chunks(4096)
                     .map(|chunk| {
                         let mut part = QcGeneQuant::default();
-                        let alignments: Vec<_> = helper(self, chunk, strandedness)
+                        let alignments: Vec<_> = helper(self, chunk, current_strandedness)
                             .inspect(|aln| part.update(aln.as_ref()))
                             .collect();
                         (alignments, part)
@@ -1526,5 +1564,67 @@ mod tests {
         // Reaching exon 3 without a junction bridges the 960bp intron too,
         // which the gap test already rejects.
         test_fun(vec![(12, 1005)], AlignType::Spanning);
+    }
+
+    #[test]
+    fn lazy_auto_strandedness_skips_leading_empty_batch() {
+        use std::cell::Cell;
+
+        let header = sam::Header::builder()
+            .add_reference_sequence(
+                "chr1",
+                Map::<ReferenceSequence>::new(NonZeroUsize::new(1000).unwrap()),
+            )
+            .build();
+        let transcript = Transcript {
+            id: "tx1".into(),
+            chrom: "chr1".into(),
+            start: 100,
+            end: 200,
+            strand: bed_utils::bed::Strand::Forward,
+            gene_id: "gene1".into(),
+            gene_name: "Gene1".into(),
+            exons: Exons(vec![Exon {
+                start: 100,
+                end: 200,
+            }]),
+        };
+
+        let mut rec = RecordBuf::default();
+        *rec.reference_sequence_id_mut() = Some(0);
+        *rec.alignment_start_mut() = Position::new(111);
+        *rec.flags_mut() = Flags::REVERSE_COMPLEMENTED;
+        *rec.cigar_mut() = [Op::new(Kind::Match, 50)].into_iter().collect();
+        rec.data_mut()
+            .insert(Tag::CELL_BARCODE_ID, Value::String("ACGT".into()));
+        let read1 = MultiMap::new(rec, None);
+
+        let aligner = TxAligner::new(vec![transcript], header, None);
+        let mut qc = QcGeneQuant::default();
+        let mut resolved = ChemistryStrandedness::Forward;
+        let pulled = Cell::new(0usize);
+        let batches = [vec![], vec![(Some(read1), None)]]
+            .into_iter()
+            .inspect(|_| pulled.set(pulled.get() + 1));
+
+        let iter = aligner.align_with_strandedness(batches, &mut qc, &mut resolved);
+        // Constructing the iterator must not eagerly pull any batch.
+        assert_eq!(pulled.get(), 0);
+
+        let results: Vec<_> = iter.collect();
+        assert_eq!(pulled.get(), 2);
+        assert_eq!(resolved, ChemistryStrandedness::Reverse);
+        assert_eq!(results.len(), 1);
+        assert_eq!(
+            results[0].as_ref().and_then(|x| x.uniquely_mapped_gene()),
+            Some("gene1")
+        );
+
+        // An all-empty stream under auto-detection falls back to Unstranded.
+        let empty_results: Vec<_> = aligner
+            .align_with_strandedness([Vec::new()], &mut qc, &mut resolved)
+            .collect();
+        assert!(empty_results.is_empty());
+        assert_eq!(resolved, ChemistryStrandedness::Unstranded);
     }
 }
