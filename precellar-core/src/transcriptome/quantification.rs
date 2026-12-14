@@ -259,6 +259,7 @@ impl Quantifier {
                 "micro_intron_length".into(),
                 opts.micro_intron_length.into(),
             ),
+            ("min_intron_overlap".into(), opts.min_intron_overlap.into()),
             ("strandedness".into(), strandedness.to_owned().into()),
             (
                 "layer_semantics".into(),
@@ -741,6 +742,7 @@ mod tests {
         let opts = TxAlignOpts {
             micro_intron_length: 12,
             junction_tolerance: 4,
+            min_intron_overlap: 5,
         };
         let annotator =
             TxAligner::new(vec![tx], header.clone(), Some(ChemistryStrandedness::Forward))

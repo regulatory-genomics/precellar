@@ -68,6 +68,12 @@ pub struct TxAlignOpts {
     /// governed by the unconditional exemption above. IsoQuant uses 4 for
     /// PacBio and 6 for ONT; `0` requires exact equality.
     pub junction_tolerance: u64,
+    /// Minimum bases a read must extend past a non-terminal exon boundary into
+    /// an adjacent intron to be classified as `Spanning` rather than `Exonic`.
+    /// Aligners often extend an alignment 1-4 bp into an intron instead of
+    /// opening a short splice overhang when intron bases match the next exon.
+    /// Values `0` or `1` require at least 1 bp (strict boundary). Defaults to 5.
+    pub min_intron_overlap: u64,
 }
 
 impl Default for TxAlignOpts {
@@ -75,6 +81,7 @@ impl Default for TxAlignOpts {
         Self {
             micro_intron_length: 50,
             junction_tolerance: 0,
+            min_intron_overlap: 5,
         }
     }
 }
@@ -87,6 +94,7 @@ impl TxAlignOpts {
         Self {
             micro_intron_length: 0,
             junction_tolerance: 0,
+            min_intron_overlap: 0,
         }
     }
 
@@ -94,6 +102,12 @@ impl TxAlignOpts {
     /// boundary within tolerance.
     fn junction_matches(&self, observed: u64, annotated: u64) -> bool {
         observed.abs_diff(annotated) <= self.junction_tolerance
+    }
+
+    /// Whether an overhang past a non-terminal exon boundary is below the
+    /// minimum intron overlap required to classify as `Spanning`.
+    fn outer_overhang_exempt(&self, overhang: u64) -> bool {
+        overhang < self.min_intron_overlap.max(1)
     }
 }
 
@@ -302,12 +316,19 @@ impl SplicedRecord {
         // so coordinate equality identifies the terminal exons.
         let at_tx_start = exons[0].start == tx_exons[0].start;
         let at_tx_end = exons[n_ex - 1].end == tx_exons[tx_exons.len() - 1].end;
+        let ends_contained = (at_tx_start
+            || opts.outer_overhang_exempt(exons[0].start.saturating_sub(segments[0].start)))
+            && (at_tx_end
+                || opts.outer_overhang_exempt(
+                    segments[n_segment - 1]
+                        .end
+                        .saturating_sub(exons[n_ex - 1].end),
+                ));
         if n_ex == n_segment {
             if n_ex == 1 {
-                if (at_tx_start || segments[0].start >= exons[0].start)
-                    && (at_tx_end || segments[0].end <= exons[0].end)
-                {
-                    // Fully contained within the exon (terminal edges exempt).
+                if ends_contained {
+                    // Fully contained within the exon (terminal edges and
+                    // sub-threshold overhangs exempt).
                     AlignType::Exonic
                 } else {
                     AlignType::Spanning
@@ -325,9 +346,7 @@ impl SplicedRecord {
                     && opts.junction_matches(segments[n_segment - 1].start, exons[n_ex - 1].start)
                 {
                     // first and last segments also match.
-                    if (at_tx_start || segments[0].start >= exons[0].start)
-                        && (at_tx_end || segments[n_segment - 1].end <= exons[n_ex - 1].end)
-                    {
+                    if ends_contained {
                         AlignType::Exonic
                     } else {
                         AlignType::Spanning
@@ -392,8 +411,6 @@ impl SplicedRecord {
                 // A segment running past the last overlapped exon without
                 // reaching the next one holds retained-intron sequence that no
                 // gap test above can see, since that intron is never bridged.
-                let ends_contained = (at_tx_start || segments[0].start >= exons[0].start)
-                    && (at_tx_end || segments[n_segment - 1].end <= exons[n_ex - 1].end);
                 if only_artifacts && ends_contained {
                     AlignType::Exonic
                 } else {
@@ -1134,9 +1151,11 @@ mod tests {
         test_fun(vec![(6, 8)], &exact, AlignType::Intronic);
         test_fun(vec![(6, 8)], &default, AlignType::Intronic);
 
-        // Reaching left of a middle exon is genuine intron retention.
+        // Reaching left of a middle exon: 1bp overhang is Spanning under exact
+        // matching, exempt under default min_intron_overlap=5; 5bp is Spanning.
         test_fun(vec![(29, 38)], &exact, AlignType::Spanning);
-        test_fun(vec![(29, 38)], &default, AlignType::Spanning);
+        test_fun(vec![(29, 38)], &default, AlignType::Exonic);
+        test_fun(vec![(25, 38)], &default, AlignType::Spanning);
 
         // The first segment bridges a 10bp intron (exons 10-20 and 30-40):
         // an aligner artifact under the default micro-intron exemption,

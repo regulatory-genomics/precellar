@@ -310,6 +310,7 @@ pub(crate) struct GeneQuantificationSink {
     annotation_source: Option<AnnotationSource>,
     micro_intron_length: Option<u64>,
     junction_tolerance: Option<u64>,
+    min_intron_overlap: Option<u64>,
     layout: Option<Arc<precellar::spatial::SpatialLayout>>,
 }
 
@@ -349,12 +350,16 @@ impl GeneQuantificationSink {
     ///     entirely. Set by sequencing chemistry: 4 for PacBio, 6 for ONT.
     ///     Only inner edges are affected -- transcript ends are always exempt.
     ///     Defaults to 0 (exact matching), which suits short reads.
+    /// min_intron_overlap : int, optional
+    ///     Minimum bases a read must extend past a non-terminal exon boundary
+    ///     into an adjacent intron to be classified as `Spanning` rather than
+    ///     `Exonic`. Defaults to 5; set 0 or 1 for strict boundary checking.
     /// layout : precellar.spatial.SpatialLayout, optional
     ///     Spatial RNA output grid. Requires modality="spatial"; validates CID
     ///     before alignment and sums per-CID molecule counts into bins.
     ///     Spatial output never overwrites an existing file.
     #[new]
-    #[pyo3(signature = (output, *, strandedness=None, transcriptome_index=None, gtf=None, micro_intron_length=None, junction_tolerance=None, layout=None))]
+    #[pyo3(signature = (output, *, strandedness=None, transcriptome_index=None, gtf=None, micro_intron_length=None, junction_tolerance=None, min_intron_overlap=None, layout=None))]
     fn new(
         output: PathBuf,
         strandedness: Option<String>,
@@ -362,6 +367,7 @@ impl GeneQuantificationSink {
         gtf: Option<PathBuf>,
         micro_intron_length: Option<u64>,
         junction_tolerance: Option<u64>,
+        min_intron_overlap: Option<u64>,
         layout: Option<PyRef<'_, crate::spatial::SpatialLayout>>,
     ) -> Result<Self> {
         // Fail at construction time rather than after the alignment setup has
@@ -383,6 +389,7 @@ impl GeneQuantificationSink {
             annotation_source,
             micro_intron_length,
             junction_tolerance,
+            min_intron_overlap,
             layout: layout.map(|l| l.0.clone()),
         })
     }
@@ -412,6 +419,9 @@ impl AlignmentSink for GeneQuantificationSink {
             junction_tolerance: self
                 .junction_tolerance
                 .unwrap_or(defaults.junction_tolerance),
+            min_intron_overlap: self
+                .min_intron_overlap
+                .unwrap_or(defaults.min_intron_overlap),
         }
     }
 
