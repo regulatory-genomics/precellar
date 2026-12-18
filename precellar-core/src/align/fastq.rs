@@ -87,6 +87,7 @@ pub struct FastqPlan {
     sequencing_type: Option<AssayType>,
     barcode_config: BarcodeCorrectionConfig,
     stages: FastqStagePipeline,
+    max_reads: Option<usize>,
 }
 
 impl FastqPlan {
@@ -102,7 +103,14 @@ impl FastqPlan {
             sequencing_type: None,
             barcode_config: BarcodeCorrectionConfig::default(),
             stages: FastqStagePipeline::default(),
+            max_reads: None,
         }
+    }
+
+    /// Limits the execution to at most `max_reads` annotated records.
+    pub fn with_max_reads(mut self, max_reads: usize) -> Self {
+        self.max_reads = Some(max_reads);
+        self
     }
 
     /// Explicitly selects the sequencing type used for FASTQ annotation.
@@ -163,14 +171,24 @@ impl FastqPlan {
     pub fn build(self, correct_barcode: bool, chunk_size: usize) -> Result<FastqExecution> {
         anyhow::ensure!(chunk_size > 0, "FASTQ chunk size must be greater than zero");
 
-        let reader = self.build_reader(correct_barcode, chunk_size)?;
+        let effective_chunk_size = match self.max_reads {
+            Some(limit) => chunk_size.min(limit.saturating_mul(512).max(1)),
+            None => chunk_size,
+        };
+        let reader = self.build_reader(correct_barcode, effective_chunk_size)?;
         let has_long_read = reader.has_long_read();
         if has_long_read && !self.stages.is_empty() {
             anyhow::bail!("FASTQ middleware is not supported for long-read assays yet");
         }
-        let num_records = reader.num_records();
+        let num_records = match self.max_reads {
+            Some(limit) if reader.num_records() > 0 => reader.num_records().min(limit),
+            Some(limit) => limit,
+            None => reader.num_records(),
+        };
         let paired_end = reader.is_paired_end()?;
-        let n_reads = if has_long_read || num_records == 0 {
+        let n_reads = if let Some(limit) = self.max_reads {
+            format!("up to {}", indicatif::HumanCount(limit as u64))
+        } else if has_long_read || num_records == 0 {
             "unknown".to_string()
         } else {
             reader
@@ -187,6 +205,8 @@ impl FastqPlan {
             num_records,
             read_summary: n_reads,
             paired_end,
+            max_reads: self.max_reads,
+            reads_emitted: 0,
             finished: false,
         })
     }
@@ -382,6 +402,8 @@ pub struct FastqExecution {
     num_records: usize,
     read_summary: String,
     paired_end: bool,
+    max_reads: Option<usize>,
+    reads_emitted: usize,
     finished: bool,
 }
 
@@ -432,6 +454,13 @@ impl FastqExecution {
         }
 
         loop {
+            if let Some(limit) = self.max_reads {
+                if self.reads_emitted >= limit {
+                    self.stages.finish()?;
+                    self.finished = true;
+                    return Ok(None);
+                }
+            }
             let Some((batch, qc, qc_long_read)) = self.source.next() else {
                 self.stages.finish()?;
                 self.finished = true;
@@ -441,7 +470,14 @@ impl FastqExecution {
             if let (Some(total), Some(local)) = (&mut self.qc_long_read, qc_long_read) {
                 total.extend(std::iter::once(local));
             }
-            let batch = self.stages.process(batch)?;
+            let mut batch = self.stages.process(batch)?;
+            if let Some(limit) = self.max_reads {
+                let remaining = limit.saturating_sub(self.reads_emitted);
+                if batch.len() > remaining {
+                    batch.truncate(remaining);
+                }
+                self.reads_emitted += batch.len();
+            }
             if !batch.is_empty() {
                 return Ok(Some(batch));
             }

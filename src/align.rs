@@ -72,6 +72,7 @@ pub struct FastqPipeline {
     sequencing_type: Option<AssayType>,
     barcode_config: BarcodeCorrectionConfig,
     middleware: Option<Py<PyAny>>,
+    max_reads: Option<usize>,
 }
 
 #[pymethods]
@@ -137,6 +138,7 @@ impl FastqPipeline {
                 max_mismatch: 1,
             },
             middleware: None,
+            max_reads: None,
         })
     }
 
@@ -218,6 +220,29 @@ impl FastqPipeline {
         sequencing_type: &str,
     ) -> Result<PyRefMut<'py, Self>> {
         slf.sequencing_type = Some(parse_sequencing_type(sequencing_type)?);
+        Ok(slf)
+    }
+
+    /// Limit the pipeline to at most `max_reads` records (useful for trial runs).
+    ///
+    /// Parameters
+    /// ----------
+    /// max_reads : int
+    ///     Maximum number of records to process. Must be greater than zero.
+    ///
+    /// Returns
+    /// -------
+    /// FastqPipeline
+    ///     The same pipeline object, allowing method chaining.
+    #[pyo3(signature = (max_reads))]
+    pub fn with_max_reads<'py>(
+        mut slf: PyRefMut<'py, Self>,
+        max_reads: usize,
+    ) -> Result<PyRefMut<'py, Self>> {
+        if max_reads == 0 {
+            bail!("max_reads must be greater than zero");
+        }
+        slf.max_reads = Some(max_reads);
         Ok(slf)
     }
 
@@ -363,6 +388,7 @@ impl FastqPipeline {
                     .middleware
                     .as_ref()
                     .map(|middleware| middleware.clone_ref(py)),
+                max_reads: slf.max_reads,
                 aligner: aligner.unbind(),
                 num_threads,
                 chunk_size,
@@ -396,6 +422,7 @@ struct AlignmentJobState {
     sequencing_type: Option<AssayType>,
     barcode_config: BarcodeCorrectionConfig,
     middleware: Option<Py<PyAny>>,
+    max_reads: Option<usize>,
     aligner: Py<PyAny>,
     num_threads: u16,
     chunk_size: usize,
@@ -567,6 +594,9 @@ impl AlignmentJobState {
             FastqPlan::new(self.assays, self.modality).with_barcode_config(self.barcode_config);
         if let Some(sequencing_type) = self.sequencing_type {
             plan = plan.with_sequencing_type(sequencing_type);
+        }
+        if let Some(max_reads) = self.max_reads {
+            plan = plan.with_max_reads(max_reads);
         }
         if let Some(layout) = layout {
             plan = plan.with_stage(precellar::spatial::SpatialBarcodeStage::new(layout));
