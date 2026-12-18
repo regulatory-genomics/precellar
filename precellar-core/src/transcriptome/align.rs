@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::Result;
 use bitcode::{Decode, Encode};
@@ -6,7 +6,6 @@ use noodles_sam as sam;
 use noodles_sam::alignment::{record::cigar::op::Kind, record_buf::RecordBuf};
 
 use bed_utils::bed::{map::GIntervalMap, GenomicRange};
-use itertools::Itertools;
 use log::{info, warn};
 use rayon::iter::ParallelIterator;
 use rayon::slice::ParallelSlice;
@@ -68,6 +67,12 @@ pub struct TxAlignOpts {
     /// governed by the unconditional exemption above. IsoQuant uses 4 for
     /// PacBio and 6 for ONT; `0` requires exact equality.
     pub junction_tolerance: u64,
+    /// Minimum bases a read must extend past a non-terminal exon boundary into
+    /// an adjacent intron to be classified as `Spanning` rather than `Exonic`.
+    /// Aligners often extend an alignment 1-4 bp into an intron instead of
+    /// opening a short splice overhang when intron bases match the next exon.
+    /// Values `0` or `1` require at least 1 bp (strict boundary). Defaults to 5.
+    pub min_intron_overlap: u64,
 }
 
 impl Default for TxAlignOpts {
@@ -75,6 +80,7 @@ impl Default for TxAlignOpts {
         Self {
             micro_intron_length: 50,
             junction_tolerance: 0,
+            min_intron_overlap: 5,
         }
     }
 }
@@ -87,6 +93,7 @@ impl TxAlignOpts {
         Self {
             micro_intron_length: 0,
             junction_tolerance: 0,
+            min_intron_overlap: 0,
         }
     }
 
@@ -94,6 +101,12 @@ impl TxAlignOpts {
     /// boundary within tolerance.
     fn junction_matches(&self, observed: u64, annotated: u64) -> bool {
         observed.abs_diff(annotated) <= self.junction_tolerance
+    }
+
+    /// Whether an overhang past a non-terminal exon boundary is below the
+    /// minimum intron overlap required to classify as `Spanning`.
+    fn outer_overhang_exempt(&self, overhang: u64) -> bool {
+        overhang < self.min_intron_overlap.max(1)
     }
 }
 
@@ -302,12 +315,19 @@ impl SplicedRecord {
         // so coordinate equality identifies the terminal exons.
         let at_tx_start = exons[0].start == tx_exons[0].start;
         let at_tx_end = exons[n_ex - 1].end == tx_exons[tx_exons.len() - 1].end;
+        let ends_contained = (at_tx_start
+            || opts.outer_overhang_exempt(exons[0].start.saturating_sub(segments[0].start)))
+            && (at_tx_end
+                || opts.outer_overhang_exempt(
+                    segments[n_segment - 1]
+                        .end
+                        .saturating_sub(exons[n_ex - 1].end),
+                ));
         if n_ex == n_segment {
             if n_ex == 1 {
-                if (at_tx_start || segments[0].start >= exons[0].start)
-                    && (at_tx_end || segments[0].end <= exons[0].end)
-                {
-                    // Fully contained within the exon (terminal edges exempt).
+                if ends_contained {
+                    // Fully contained within the exon (terminal edges and
+                    // sub-threshold overhangs exempt).
                     AlignType::Exonic
                 } else {
                     AlignType::Spanning
@@ -325,9 +345,7 @@ impl SplicedRecord {
                     && opts.junction_matches(segments[n_segment - 1].start, exons[n_ex - 1].start)
                 {
                     // first and last segments also match.
-                    if (at_tx_start || segments[0].start >= exons[0].start)
-                        && (at_tx_end || segments[n_segment - 1].end <= exons[n_ex - 1].end)
-                    {
+                    if ends_contained {
                         AlignType::Exonic
                     } else {
                         AlignType::Spanning
@@ -392,8 +410,6 @@ impl SplicedRecord {
                 // A segment running past the last overlapped exon without
                 // reaching the next one holds retained-intron sequence that no
                 // gap test above can see, since that intron is never bridged.
-                let ends_contained = (at_tx_start || segments[0].start >= exons[0].start)
-                    && (at_tx_end || segments[n_segment - 1].end <= exons[n_ex - 1].end);
                 if only_artifacts && ends_contained {
                     AlignType::Exonic
                 } else {
@@ -557,7 +573,7 @@ pub struct TxAligner {
 }
 
 impl TxAligner {
-    /// Creates a new `AlignmentAnnotator` with the provided transcripts.
+    /// Creates a transcript aligner with the provided transcripts.
     pub fn new(
         transcripts: impl IntoIterator<Item = Transcript>,
         header: sam::Header,
@@ -581,6 +597,10 @@ impl TxAligner {
         self
     }
 
+    pub(crate) fn opts(&self) -> &TxAlignOpts {
+        &self.opts
+    }
+
     pub fn transcripts(&self) -> impl Iterator<Item = &Transcript> {
         self.transcripts.iter().map(|(_, t)| t)
     }
@@ -590,6 +610,30 @@ impl TxAligner {
         &'a self,
         data: impl IntoIterator<Item = Vec<(Option<MultiMapR>, Option<MultiMapR>)>> + 'a,
         qc: &'a mut QcGeneQuant,
+    ) -> impl Iterator<Item = Option<TxAlignment>> + 'a {
+        self.align_inner(data, qc, None)
+    }
+
+    /// Annotates each batch lazily in parallel, updating `qc` and recording the
+    /// effective strandedness (configured, or detected from the first nonempty
+    /// batch; `Unstranded` if auto-detection sees no reads).
+    pub(crate) fn align_with_strandedness<'a>(
+        &'a self,
+        data: impl IntoIterator<Item = Vec<(Option<MultiMapR>, Option<MultiMapR>)>> + 'a,
+        qc: &'a mut QcGeneQuant,
+        resolved_strandedness: &'a mut ChemistryStrandedness,
+    ) -> impl Iterator<Item = Option<TxAlignment>> + 'a {
+        *resolved_strandedness = self
+            .strandedness
+            .unwrap_or(ChemistryStrandedness::Unstranded);
+        self.align_inner(data, qc, Some(resolved_strandedness))
+    }
+
+    fn align_inner<'a>(
+        &'a self,
+        data: impl IntoIterator<Item = Vec<(Option<MultiMapR>, Option<MultiMapR>)>> + 'a,
+        qc: &'a mut QcGeneQuant,
+        mut resolved_strandedness: Option<&'a mut ChemistryStrandedness>,
     ) -> impl Iterator<Item = Option<TxAlignment>> + 'a {
         fn helper<'a>(
             tx_aligner: &'a TxAligner,
@@ -616,17 +660,27 @@ impl TxAligner {
             // The transcriptome annotation of one batch runs eagerly inside the
             // closure, so the span covers exactly this batch.
             let _span = timing::stage(Stage::TxAlign);
-            if strandedness.is_none() {
-                warn!("Strandedness not provided, detecting from data ...");
-                strandedness = Some(self.detect_strandedness(&recs));
+            if recs.is_empty() {
+                return Vec::new();
             }
-            let strandedness = strandedness.unwrap();
+            let current_strandedness = match strandedness {
+                Some(configured) => configured,
+                None => {
+                    warn!("Strandedness not provided, detecting from data ...");
+                    let detected = self.detect_strandedness(&recs);
+                    strandedness = Some(detected);
+                    if let Some(slot) = resolved_strandedness.as_deref_mut() {
+                        *slot = detected;
+                    }
+                    detected
+                }
+            };
             // Each chunk counts its own QC; the parts are summed in input order.
             let parts: Vec<_> = crate::threads::run(|| {
                 recs.par_chunks(4096)
                     .map(|chunk| {
                         let mut part = QcGeneQuant::default();
-                        let alignments: Vec<_> = helper(self, chunk, strandedness)
+                        let alignments: Vec<_> = helper(self, chunk, current_strandedness)
                             .inspect(|aln| part.update(aln.as_ref()))
                             .collect();
                         (alignments, part)
@@ -675,66 +729,65 @@ impl TxAligner {
             // All alignments are intergenic
             Some(TxAlignment::Intergenic)
         } else {
-            // Count the number of unique genes that the read maps to transcriptomically (i.e., sense and not discordant)
-            let num_unique_genes: usize = aln
-                .iter()
-                .flat_map(|(_, items)| {
-                    items.iter().filter_map(|x| {
-                        if x.is_transcriptomic() {
-                            Some(x.gene_id.clone())
-                        } else {
-                            None
-                        }
-                    })
-                })
-                .unique()
-                .count();
-
-            if num_unique_genes > 1 {
-                Some(TxAlignment::Multimapped)
-            } else if num_unique_genes == 0 {
-                if aln.len() > 1 {
-                    Some(TxAlignment::Discordant)
-                } else {
-                    let has_antisense = aln
-                        .iter()
-                        .flat_map(|(_, items)| {
-                            items.iter().filter_map(|x| {
-                                if x.align_type.is_discordant() {
-                                    None
-                                } else {
-                                    Some(x.strand == Orientation::Antisense)
-                                }
-                            })
-                        })
-                        .any(|x| x);
-                    if has_antisense {
-                        Some(TxAlignment::Antisense)
+            let resolution = resolve_unique_gene(aln.iter().flat_map(|(_, items)| {
+                items.iter().filter_map(|x| {
+                    if x.is_transcriptomic() {
+                        Some((x.gene_id.as_str(), &x.align_type))
                     } else {
+                        None
+                    }
+                })
+            }));
+
+            match resolution {
+                GeneResolution::Multimapped => Some(TxAlignment::Multimapped),
+                GeneResolution::None => {
+                    if aln.len() > 1 {
                         Some(TxAlignment::Discordant)
+                    } else {
+                        let has_antisense = aln
+                            .iter()
+                            .flat_map(|(_, items)| {
+                                items.iter().filter_map(|x| {
+                                    if x.align_type.is_discordant() {
+                                        None
+                                    } else {
+                                        Some(x.strand == Orientation::Antisense)
+                                    }
+                                })
+                            })
+                            .any(|x| x);
+                        if has_antisense {
+                            Some(TxAlignment::Antisense)
+                        } else {
+                            Some(TxAlignment::Discordant)
+                        }
                     }
                 }
-            } else {
-                // Now we know there's exactly one gene, we choose the first non-discordant alignment
-                let (read, alignment) = aln
-                    .into_iter()
-                    .map(|(rec, x)| {
-                        let result: Vec<_> =
-                            x.into_iter().filter(|x| x.is_transcriptomic()).collect();
-                        (rec, result)
-                    })
-                    .find(|(_, x)| !x.is_empty())
-                    .unwrap();
-                Some(TxAlignment::SeAligned {
-                    read,
-                    gene_id: alignment[0].gene_id.clone(),
-                    alignment: alignment
+                GeneResolution::Unique(target_gene) => {
+                    // Choose the first alignment carrying transcriptomic hits for target_gene.
+                    let (read, alignment) = aln
                         .into_iter()
-                        .map(|x| (x.transcript_id, x.align_type))
-                        .collect(),
-                    barcode,
-                    umi: multi_map.umi().unwrap().clone(),
-                })
+                        .map(|(rec, x)| {
+                            let result: Vec<_> = x
+                                .into_iter()
+                                .filter(|x| x.is_transcriptomic() && x.gene_id == target_gene)
+                                .collect();
+                            (rec, result)
+                        })
+                        .find(|(_, x)| !x.is_empty())
+                        .unwrap();
+                    Some(TxAlignment::SeAligned {
+                        read,
+                        gene_id: target_gene,
+                        alignment: alignment
+                            .into_iter()
+                            .map(|x| (x.transcript_id, x.align_type))
+                            .collect(),
+                        barcode,
+                        umi: multi_map.umi().unwrap().clone(),
+                    })
+                }
             }
         }
     }
@@ -748,13 +801,11 @@ impl TxAligner {
         let barcode = multi_map1.barcode().unwrap()?.clone();
         let mut has_antisense = false;
         let mut has_discordant = false;
-        let mut multimapped = false;
-        let mut gene_id = None;
         let aln: Vec<_> = multi_map1
             .iter()
             .zip(multi_map2.iter())
             .flat_map(|(rec1, rec2)| {
-                let mut alignments: Vec<(String, AlignType)> = Vec::new();
+                let mut alignments: Vec<(String, String, AlignType)> = Vec::new();
                 let rec1 = SplicedRecord::new(rec1, &self.header, false).unwrap()?;
                 let rec2 = SplicedRecord::new(rec2, &self.header, true).unwrap()?;
                 let aln1: HashMap<_, _> = self
@@ -783,14 +834,11 @@ impl TxAligner {
                                     if ty == AlignType::Discordant {
                                         has_discordant = true;
                                     } else {
-                                        if let Some(gid) = &gene_id {
-                                            if gid != &a1.gene_id {
-                                                multimapped = true;
-                                            }
-                                        } else {
-                                            gene_id = Some(a1.gene_id.clone());
-                                        }
-                                        alignments.push((a1.transcript_id.clone(), ty));
+                                        alignments.push((
+                                            a1.gene_id.clone(),
+                                            a1.transcript_id.clone(),
+                                            ty,
+                                        ));
                                     }
                                 }
                             }
@@ -801,34 +849,50 @@ impl TxAligner {
             .collect();
 
         if aln.is_empty() {
-            None
-        } else if multimapped {
-            Some(TxAlignment::Multimapped)
-        } else if gene_id.is_none() {
-            if has_discordant {
-                Some(TxAlignment::Discordant)
-            } else if has_antisense {
-                Some(TxAlignment::Antisense)
-            } else {
-                Some(TxAlignment::Intergenic)
+            return None;
+        }
+        let resolution = resolve_unique_gene(
+            aln.iter()
+                .flat_map(|(_, _, items)| items.iter().map(|(gid, _, ty)| (gid.as_str(), ty))),
+        );
+        match resolution {
+            GeneResolution::Multimapped => Some(TxAlignment::Multimapped),
+            GeneResolution::None => {
+                if has_discordant {
+                    Some(TxAlignment::Discordant)
+                } else if has_antisense {
+                    Some(TxAlignment::Antisense)
+                } else {
+                    Some(TxAlignment::Intergenic)
+                }
             }
-        } else {
-            // Now we know there's exactly one gene, we choose the first non-discordant
-            // alignment. `gene_id` is set by any record pair that produced an
-            // alignment, which need not be the first pair, so the first pair may
-            // carry none.
-            let (read1, read2, alignment) = aln
-                .into_iter()
-                .find(|(_, _, alignment)| !alignment.is_empty())
-                .unwrap();
-            Some(TxAlignment::PeAligned {
-                read1,
-                read2,
-                gene_id: gene_id.unwrap(),
-                alignment,
-                barcode,
-                umi: multi_map1.umi().unwrap().clone(),
-            })
+            GeneResolution::Unique(target_gene) => {
+                let (read1, read2, alignment) = aln
+                    .into_iter()
+                    .map(|(r1, r2, items)| {
+                        let filtered: Vec<_> = items
+                            .into_iter()
+                            .filter_map(|(gid, tid, ty)| {
+                                if gid == target_gene {
+                                    Some((tid, ty))
+                                } else {
+                                    None
+                                }
+                            })
+                            .collect();
+                        (r1, r2, filtered)
+                    })
+                    .find(|(_, _, alignment)| !alignment.is_empty())
+                    .unwrap();
+                Some(TxAlignment::PeAligned {
+                    read1,
+                    read2,
+                    gene_id: target_gene,
+                    alignment,
+                    barcode,
+                    umi: multi_map1.umi().unwrap().clone(),
+                })
+            }
         }
     }
 
@@ -914,6 +978,35 @@ impl TxAligner {
             info!("Chemistry strandedness is set to: Unstranded");
             ChemistryStrandedness::Unstranded
         }
+    }
+}
+
+enum GeneResolution {
+    None,
+    Unique(String),
+    Multimapped,
+}
+
+/// Resolve transcriptomic `(gene_id, AlignType)` hits to a single gene.
+/// When multiple genes overlap, if exactly one gene has exonic or spanning
+/// evidence while all other genes are purely intronic, assign to that gene.
+fn resolve_unique_gene<'a>(hits: impl Iterator<Item = (&'a str, &'a AlignType)>) -> GeneResolution {
+    let mut all_genes: HashSet<&'a str> = HashSet::new();
+    let mut non_intronic: HashSet<&'a str> = HashSet::new();
+    for (gid, ty) in hits {
+        all_genes.insert(gid);
+        if *ty != AlignType::Intronic {
+            non_intronic.insert(gid);
+        }
+    }
+    if all_genes.is_empty() {
+        GeneResolution::None
+    } else if all_genes.len() == 1 {
+        GeneResolution::Unique((*all_genes.iter().next().unwrap()).to_owned())
+    } else if non_intronic.len() == 1 {
+        GeneResolution::Unique((*non_intronic.iter().next().unwrap()).to_owned())
+    } else {
+        GeneResolution::Multimapped
     }
 }
 
@@ -1096,9 +1189,11 @@ mod tests {
         test_fun(vec![(6, 8)], &exact, AlignType::Intronic);
         test_fun(vec![(6, 8)], &default, AlignType::Intronic);
 
-        // Reaching left of a middle exon is genuine intron retention.
+        // Reaching left of a middle exon: 1bp overhang is Spanning under exact
+        // matching, exempt under default min_intron_overlap=5; 5bp is Spanning.
         test_fun(vec![(29, 38)], &exact, AlignType::Spanning);
-        test_fun(vec![(29, 38)], &default, AlignType::Spanning);
+        test_fun(vec![(29, 38)], &default, AlignType::Exonic);
+        test_fun(vec![(25, 38)], &default, AlignType::Spanning);
 
         // The first segment bridges a 10bp intron (exons 10-20 and 30-40):
         // an aligner artifact under the default micro-intron exemption,
@@ -1526,5 +1621,152 @@ mod tests {
         // Reaching exon 3 without a junction bridges the 960bp intron too,
         // which the gap test already rejects.
         test_fun(vec![(12, 1005)], AlignType::Spanning);
+    }
+
+    #[test]
+    fn lazy_auto_strandedness_skips_leading_empty_batch() {
+        use std::cell::Cell;
+
+        let header = sam::Header::builder()
+            .add_reference_sequence(
+                "chr1",
+                Map::<ReferenceSequence>::new(NonZeroUsize::new(1000).unwrap()),
+            )
+            .build();
+        let transcript = Transcript {
+            id: "tx1".into(),
+            chrom: "chr1".into(),
+            start: 100,
+            end: 200,
+            strand: bed_utils::bed::Strand::Forward,
+            gene_id: "gene1".into(),
+            gene_name: "Gene1".into(),
+            exons: Exons(vec![Exon {
+                start: 100,
+                end: 200,
+            }]),
+        };
+
+        let mut rec = RecordBuf::default();
+        *rec.reference_sequence_id_mut() = Some(0);
+        *rec.alignment_start_mut() = Position::new(111);
+        *rec.flags_mut() = Flags::REVERSE_COMPLEMENTED;
+        *rec.cigar_mut() = [Op::new(Kind::Match, 50)].into_iter().collect();
+        rec.data_mut()
+            .insert(Tag::CELL_BARCODE_ID, Value::String("ACGT".into()));
+        let read1 = MultiMap::new(rec, None);
+
+        let aligner = TxAligner::new(vec![transcript], header, None);
+        let mut qc = QcGeneQuant::default();
+        let mut resolved = ChemistryStrandedness::Forward;
+        let pulled = Cell::new(0usize);
+        let batches = [vec![], vec![(Some(read1), None)]]
+            .into_iter()
+            .inspect(|_| pulled.set(pulled.get() + 1));
+
+        let iter = aligner.align_with_strandedness(batches, &mut qc, &mut resolved);
+        // Constructing the iterator must not eagerly pull any batch.
+        assert_eq!(pulled.get(), 0);
+
+        let results: Vec<_> = iter.collect();
+        assert_eq!(pulled.get(), 2);
+        assert_eq!(resolved, ChemistryStrandedness::Reverse);
+        assert_eq!(results.len(), 1);
+        assert_eq!(
+            results[0].as_ref().and_then(|x| x.uniquely_mapped_gene()),
+            Some("gene1")
+        );
+
+        // An all-empty stream under auto-detection falls back to Unstranded.
+        let empty_results: Vec<_> = aligner
+            .align_with_strandedness([Vec::new()], &mut qc, &mut resolved)
+            .collect();
+        assert!(empty_results.is_empty());
+        assert_eq!(resolved, ChemistryStrandedness::Unstranded);
+    }
+
+    #[test]
+    fn exonic_beats_intronic_in_nested_genes() {
+        let header = sam::Header::builder()
+            .add_reference_sequence(
+                "chr1",
+                Map::<ReferenceSequence>::new(NonZeroUsize::new(10_000).unwrap()),
+            )
+            .build();
+        let host = Transcript {
+            id: "tx_host".into(),
+            chrom: "chr1".into(),
+            start: 100,
+            end: 5000,
+            strand: bed_utils::bed::Strand::Forward,
+            gene_id: "host".into(),
+            gene_name: "Host".into(),
+            exons: Exons(vec![
+                Exon {
+                    start: 100,
+                    end: 200,
+                },
+                Exon {
+                    start: 4900,
+                    end: 5000,
+                },
+            ]),
+        };
+        let guest = Transcript {
+            id: "tx_guest".into(),
+            chrom: "chr1".into(),
+            start: 1000,
+            end: 1500,
+            strand: bed_utils::bed::Strand::Forward,
+            gene_id: "guest".into(),
+            gene_name: "Guest".into(),
+            exons: Exons(vec![Exon {
+                start: 1000,
+                end: 1500,
+            }]),
+        };
+        let overlap_ex = Transcript {
+            id: "tx_ov".into(),
+            chrom: "chr1".into(),
+            start: 1400,
+            end: 2000,
+            strand: bed_utils::bed::Strand::Forward,
+            gene_id: "overlap".into(),
+            gene_name: "Overlap".into(),
+            exons: Exons(vec![Exon {
+                start: 1400,
+                end: 2000,
+            }]),
+        };
+        let aligner = TxAligner::new(
+            vec![host, guest, overlap_ex],
+            header,
+            Some(ChemistryStrandedness::Forward),
+        );
+        let mk = |start: usize, len: usize| {
+            let mut rec = RecordBuf::default();
+            *rec.reference_sequence_id_mut() = Some(0);
+            *rec.alignment_start_mut() = Position::new(start + 1);
+            *rec.flags_mut() = Flags::empty();
+            *rec.cigar_mut() = [Op::new(Kind::Match, len)].into_iter().collect();
+            rec.data_mut()
+                .insert(Tag::CELL_BARCODE_ID, Value::String("ACGT".into()));
+            MultiMap::new(rec, None)
+        };
+        // Exonic in guest, intronic in host -> assigned to guest.
+        let r1 = aligner
+            ._align_se(&mk(1100, 100), false, ChemistryStrandedness::Forward)
+            .unwrap();
+        assert_eq!(r1.uniquely_mapped_gene(), Some("guest"));
+        // Exonic in both guest and overlap -> still Multimapped.
+        let r2 = aligner
+            ._align_se(&mk(1410, 50), false, ChemistryStrandedness::Forward)
+            .unwrap();
+        assert!(matches!(r2, TxAlignment::Multimapped));
+        // Purely intronic in host only -> assigned to host.
+        let r3 = aligner
+            ._align_se(&mk(3000, 100), false, ChemistryStrandedness::Forward)
+            .unwrap();
+        assert_eq!(r3.uniquely_mapped_gene(), Some("host"));
     }
 }
