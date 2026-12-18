@@ -42,7 +42,7 @@ impl Serialize for LibSpec {
 impl<'de> Deserialize<'de> for LibSpec {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let regions = Vec::<Region>::deserialize(deserializer)?;
-        Ok(LibSpec::new(regions).unwrap())
+        LibSpec::new(regions).map_err(serde::de::Error::custom)
     }
 }
 

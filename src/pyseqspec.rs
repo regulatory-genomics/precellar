@@ -534,6 +534,29 @@ impl Assay {
     pub fn index(&mut self, modality: &str) -> Result<()> {
     */
 
+    /// Validate the Assay against seqspec structural and runtime rules.
+    ///
+    /// Parameters
+    /// ----------
+    /// check_files : bool, optional
+    ///     If True, also verify that local FASTQ and whitelist paths exist on disk.
+    ///
+    /// Returns
+    /// -------
+    /// dict[str, list[str]]
+    ///     A dictionary with `"errors"` and `"warnings"` lists.
+    #[pyo3(
+        signature = (*, check_files=false),
+        text_signature = "($self, *, check_files=False)",
+    )]
+    fn validate<'py>(&self, py: Python<'py>, check_files: bool) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
+        let report = self.0.validate(check_files);
+        let dict = pyo3::types::PyDict::new(py);
+        dict.set_item("errors", report.errors)?;
+        dict.set_item("warnings", report.warnings)?;
+        Ok(dict)
+    }
+
     /// Convert the Assay object to a yaml string.
     ///
     /// This method converts the Assay object to a yaml string. If you want to save the

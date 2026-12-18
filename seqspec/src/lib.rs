@@ -67,22 +67,298 @@ pub struct Assay {
     pub library_spec: LibSpec,
 }
 
+/// Result of validating an [`Assay`] against seqspec structural and runtime rules.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ValidationReport {
+    pub errors: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+impl ValidationReport {
+    pub fn is_valid(&self) -> bool {
+        self.errors.is_empty()
+    }
+}
+
 impl Assay {
+    /// Parse and structurally validate an [`Assay`] from a YAML string.
+    pub fn from_yaml_str(yaml_str: &str) -> Result<Self> {
+        let assay: Assay = serde_yaml::from_str(yaml_str).context("Failed to parse YAML")?;
+        assay.validate_structure()?;
+        Ok(assay)
+    }
+
     pub fn from_path<P: AsRef<Path>>(path: P) -> Result<Self> {
         let yaml_str = fs::read_to_string(&path)
             .with_context(|| format!("Failed to read file: {:?}", path.as_ref()))?;
-        let mut assay: Assay = serde_yaml::from_str(&yaml_str).context("Failed to parse YAML")?;
+        let mut assay = Self::from_yaml_str(&yaml_str)?;
         assay.file = Some(path.as_ref().to_path_buf());
         assay.normalize_all_paths();
-        assay.validate_structure()?;
         Ok(assay)
     }
 
     pub fn from_url(url: &str) -> Result<Self> {
         let yaml_str = reqwest::blocking::get(url)?.text()?;
-        let assay: Assay = serde_yaml::from_str(&yaml_str).context("Failed to parse YAML")?;
-        assay.validate_structure()?;
-        Ok(assay)
+        Self::from_yaml_str(&yaml_str)
+    }
+
+    /// Validate this assay against structural, read-linking, barcode, and
+    /// long-read constraints without opening FASTQ files.
+    ///
+    /// When `check_files` is true, local FASTQ and whitelist paths are also
+    /// verified to exist on disk.
+    pub fn validate(&self, check_files: bool) -> ValidationReport {
+        let mut report = ValidationReport::default();
+
+        // 1. Modality & library_spec structure checks
+        for modality in &self.modalities {
+            let Some(top) = self.library_spec.get_modality(modality) else {
+                report.errors.push(format!(
+                    "modality '{}' is listed in modalities but missing from library_spec",
+                    modality
+                ));
+                continue;
+            };
+            let top = top.read().unwrap();
+            if top.sequence_type != SequenceType::Joined {
+                report.errors.push(format!(
+                    "top-level modality region '{}' must have sequence_type 'joined' (found '{:?}')",
+                    top.region_id, top.sequence_type
+                ));
+            }
+            let depth = top.get_nesting_depth();
+            if depth != 1 {
+                report.errors.push(format!(
+                    "modality '{}' must have flat leaf child regions (nesting depth 1, found {})",
+                    modality, depth
+                ));
+            }
+
+            let modality_reads: Vec<&Read> = self
+                .sequence_spec
+                .values()
+                .filter(|r| r.modality == *modality)
+                .collect();
+            let has_unstranded = modality_reads
+                .iter()
+                .any(|r| r.strand == Strand::Unstranded);
+            let has_stranded = modality_reads
+                .iter()
+                .any(|r| r.strand != Strand::Unstranded);
+            if has_unstranded && has_stranded {
+                report.errors.push(format!(
+                    "modality '{}' mixes unstranded (long-read) and pos/neg (short-read) reads",
+                    modality
+                ));
+            }
+
+            let target_indices: Vec<usize> = top
+                .subregions
+                .iter()
+                .enumerate()
+                .filter_map(|(i, r)| {
+                    if r.read().unwrap().region_type.is_target() {
+                        Some(i)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            if target_indices.is_empty() {
+                let msg = format!(
+                    "modality '{}' has no target region (cdna or gdna)",
+                    modality
+                );
+                if has_unstranded {
+                    report.errors.push(msg);
+                } else {
+                    report.warnings.push(msg);
+                }
+            } else if target_indices.len() > 1 {
+                report.warnings.push(format!(
+                    "modality '{}' has {} target regions; one target region is recommended",
+                    modality,
+                    target_indices.len()
+                ));
+            }
+
+            // Child region checks
+            for child_arc in &top.subregions {
+                let child = child_arc.read().unwrap();
+                if child.min_len > child.max_len {
+                    report.errors.push(format!(
+                        "region '{}' has min_len ({}) > max_len ({})",
+                        child.region_id, child.min_len, child.max_len
+                    ));
+                }
+                if child.sequence_type == SequenceType::Fixed {
+                    if child.sequence.is_empty() {
+                        report.errors.push(format!(
+                            "fixed region '{}' has an empty sequence",
+                            child.region_id
+                        ));
+                    } else if child.min_len == child.max_len
+                        && child.sequence.len() != child.min_len as usize
+                    {
+                        let msg = format!(
+                            "fixed region '{}' sequence length ({}) does not match min_len/max_len ({})",
+                            child.region_id,
+                            child.sequence.len(),
+                            child.min_len
+                        );
+                        if child.region_type.is_sequencing_primer() {
+                            report.warnings.push(msg);
+                        } else {
+                            report.errors.push(msg);
+                        }
+                    }
+                }
+                if child.region_type.is_barcode() {
+                    if child.sequence_type != SequenceType::Onlist {
+                        let msg = format!(
+                            "barcode region '{}' has sequence_type '{:?}' instead of 'onlist'",
+                            child.region_id, child.sequence_type
+                        );
+                        if has_unstranded {
+                            report.errors.push(msg);
+                        } else {
+                            report.warnings.push(msg);
+                        }
+                    }
+                    if child.onlist.is_none() {
+                        let msg = format!(
+                            "barcode region '{}' has no onlist whitelist configured",
+                            child.region_id
+                        );
+                        if has_unstranded {
+                            report.errors.push(msg);
+                        } else {
+                            report.warnings.push(msg);
+                        }
+                    }
+                }
+                if check_files {
+                    if let Some(onlist) = &child.onlist {
+                        if onlist.urltype == UrlType::Local
+                            && !Path::new(&onlist.url).exists()
+                        {
+                            report.errors.push(format!(
+                                "whitelist file for region '{}' does not exist: {}",
+                                child.region_id, onlist.url
+                            ));
+                        }
+                    }
+                }
+            }
+
+            // Long-read fixed anchor length check (>= 12 bp per barcoded end)
+            if has_unstranded && target_indices.len() == 1 {
+                let t_idx = target_indices[0];
+                let ends = [
+                    ("5'", &top.subregions[..t_idx]),
+                    ("3'", &top.subregions[t_idx + 1..]),
+                ];
+                for (end_name, slice) in ends {
+                    let has_barcode = slice
+                        .iter()
+                        .any(|r| r.read().unwrap().region_type.is_barcode());
+                    if has_barcode {
+                        let fixed_bp: usize = slice
+                            .iter()
+                            .filter_map(|r| {
+                                let r = r.read().unwrap();
+                                if r.sequence_type == SequenceType::Fixed {
+                                    Some(r.sequence.len())
+                                } else {
+                                    None
+                                }
+                            })
+                            .sum();
+                        if fixed_bp < 12 {
+                            report.errors.push(format!(
+                                "long-read modality '{}' {} end contains a barcode but only {} bp of fixed anchor sequence (at least 12 bp required)",
+                                modality, end_name, fixed_bp
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
+        // Check library_spec modalities not listed in top-level modalities
+        for top_arc in self.library_spec.modalities() {
+            let top = top_arc.read().unwrap();
+            if let RegionType::Modality(m) = top.region_type {
+                if !self.modalities.contains(&m) {
+                    report.errors.push(format!(
+                        "library_spec contains modality '{}' not listed in top-level modalities",
+                        m
+                    ));
+                }
+            }
+        }
+
+        // 2. Read-to-library linking checks
+        for read in self.sequence_spec.values() {
+            if !self.modalities.contains(&read.modality) {
+                report.errors.push(format!(
+                    "read '{}' references modality '{}' which is not in modalities",
+                    read.read_id, read.modality
+                ));
+            }
+            if read.min_len > read.max_len {
+                report.errors.push(format!(
+                    "read '{}' has min_len ({}) > max_len ({})",
+                    read.read_id, read.min_len, read.max_len
+                ));
+            }
+            if let Some(top) = self.library_spec.get_modality(&read.modality) {
+                let top = top.read().unwrap();
+                let primer = top
+                    .subregions
+                    .iter()
+                    .find(|r| r.read().unwrap().region_id == read.primer_id);
+                match primer {
+                    None => report.errors.push(format!(
+                        "read '{}' primer_id '{}' is not a direct child of modality '{}'",
+                        read.read_id, read.primer_id, read.modality
+                    )),
+                    Some(p) => {
+                        let p = p.read().unwrap();
+                        if !p.region_type.is_sequencing_primer() {
+                            report.warnings.push(format!(
+                                "read '{}' primer_id '{}' has region_type '{:?}', which is not a standard sequencing primer",
+                                read.read_id, read.primer_id, p.region_type
+                            ));
+                        }
+                    }
+                }
+            }
+            if check_files {
+                if let Some(files) = &read.files {
+                    for f in files {
+                        if f.urltype == UrlType::Local {
+                            let path_str = f.url.split('#').next().unwrap_or(&f.url);
+                            if !Path::new(path_str).exists() {
+                                report.errors.push(format!(
+                                    "input file for read '{}' does not exist: {}",
+                                    read.read_id, f.url
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. RNA strandedness check
+        if self.modalities.contains(&Modality::RNA) && self.chemistry_strandedness.is_none() {
+            report.warnings.push(
+                "RNA modality has no chemistry_strandedness set; set it in the assay or pass strandedness= to GeneQuantificationSink".to_string(),
+            );
+        }
+
+        report
     }
 
     /// Validate the assay structure
@@ -1331,5 +1607,153 @@ regions: []
                 panic!("Failed to parse scNanoATAC.yaml: {}", e);
             }
         }
+    }
+
+    #[test]
+    fn test_duplicate_region_id_returns_err() {
+        let yaml = r#"
+!Assay
+seqspec_version: 0.3.0
+assay_id: dup
+name: dup
+doi: ""
+date: "2025-01-01"
+description: dup
+modalities: [rna]
+lib_struct: ""
+library_protocol: Custom
+library_kit: Custom
+sequence_protocol: Illumina
+sequence_kit: Custom
+sequence_spec: []
+library_spec:
+- !Region
+  region_id: rna
+  region_type: rna
+  name: RNA
+  sequence_type: joined
+  sequence: ""
+  min_len: 0
+  max_len: 0
+  onlist: null
+  regions:
+  - !Region
+    region_id: dup_id
+    region_type: barcode
+    name: BC1
+    sequence_type: random
+    sequence: NNNN
+    min_len: 4
+    max_len: 4
+    onlist: null
+    regions: null
+  - !Region
+    region_id: dup_id
+    region_type: umi
+    name: UMI
+    sequence_type: random
+    sequence: NNNN
+    min_len: 4
+    max_len: 4
+    onlist: null
+    regions: null
+"#;
+        let err = Assay::from_yaml_str(yaml).unwrap_err();
+        assert!(format!("{err:#}").contains("Duplicate region id"));
+    }
+
+    #[test]
+    fn test_validate_templates_and_errors() {
+        let templates_dir = Path::new("../seqspec_templates");
+        if templates_dir.exists() {
+            for entry in fs::read_dir(templates_dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.extension().and_then(|s| s.to_str()) == Some("yaml") {
+                    let assay = Assay::from_path(&path)
+                        .unwrap_or_else(|e| panic!("failed to load {:?}: {e:#}", path));
+                    let report = assay.validate(false);
+                    assert!(
+                        report.is_valid(),
+                        "template {:?} failed validation: {:?}",
+                        path,
+                        report.errors
+                    );
+                }
+            }
+        }
+
+        // Long-read with <12 bp fixed anchor and missing whitelist should fail
+        let bad_lr = r#"
+!Assay
+seqspec_version: 0.3.0
+assay_id: bad_lr
+name: bad_lr
+doi: ""
+date: "2025-01-01"
+description: bad_lr
+modalities: [atac]
+lib_struct: ""
+library_protocol: Custom
+library_kit: Custom
+sequence_protocol: ONT
+sequence_kit: Custom
+sequence_spec:
+- !Read
+  read_id: R1
+  name: Read 1
+  modality: atac
+  primer_id: missing_primer
+  min_len: 100
+  max_len: 2147483647
+  strand: unstranded
+  files: null
+library_spec:
+- !Region
+  region_id: atac
+  region_type: atac
+  name: ATAC
+  sequence_type: joined
+  sequence: ""
+  min_len: 0
+  max_len: 0
+  onlist: null
+  regions:
+  - !Region
+    region_id: p1
+    region_type: custom_primer
+    name: P1
+    sequence_type: fixed
+    sequence: ACGT
+    min_len: 4
+    max_len: 4
+    onlist: null
+    regions: null
+  - !Region
+    region_id: bc
+    region_type: barcode
+    name: BC
+    sequence_type: onlist
+    sequence: NNNNNNNN
+    min_len: 8
+    max_len: 8
+    onlist: null
+    regions: null
+  - !Region
+    region_id: gdna
+    region_type: gdna
+    name: gDNA
+    sequence_type: random
+    sequence: X
+    min_len: 100
+    max_len: 2147483647
+    onlist: null
+    regions: null
+"#;
+        let assay = Assay::from_yaml_str(bad_lr).unwrap();
+        let report = assay.validate(false);
+        assert!(!report.is_valid());
+        assert!(report.errors.iter().any(|e| e.contains("missing_primer")));
+        assert!(report.errors.iter().any(|e| e.contains("12 bp")));
+        assert!(report.errors.iter().any(|e| e.contains("no onlist")));
     }
 }
