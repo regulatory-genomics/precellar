@@ -614,6 +614,142 @@ impl Assay {
         Ok(())
     }
 
+    /// Add a default unstranded long-read entry to the sequence spec.
+    ///
+    /// Existing reads for `modality` are removed first. When `primer_id` is not
+    /// provided, the first sequencing-primer child region (or the first child
+    /// region if none has a primer type) is selected.
+    pub fn add_long_reads(
+        &mut self,
+        modality: Modality,
+        min_len: u32,
+        primer_id: Option<&str>,
+        read_id: Option<&str>,
+    ) -> Result<()> {
+        let top = self
+            .library_spec
+            .get_modality(&modality)
+            .ok_or_else(|| anyhow!("Modality not found: {:?}", modality))?
+            .clone();
+        let top = top.read().unwrap();
+        if top.subregions.is_empty() {
+            bail!("Modality '{}' has no child regions", modality);
+        }
+
+        let resolved_primer = if let Some(pid) = primer_id {
+            let exists = top
+                .subregions
+                .iter()
+                .any(|r| r.read().unwrap().region_id == pid);
+            if !exists {
+                bail!(
+                    "primer_id '{}' is not a direct child of modality '{}'",
+                    pid,
+                    modality
+                );
+            }
+            pid.to_string()
+        } else {
+            top.subregions
+                .iter()
+                .find(|r| r.read().unwrap().region_type.is_sequencing_primer())
+                .unwrap_or(&top.subregions[0])
+                .read()
+                .unwrap()
+                .region_id
+                .clone()
+        };
+
+        self.delete_all_reads(modality);
+        let rid = read_id
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("{}-R1", modality));
+        self.sequence_spec.insert(
+            rid.clone(),
+            Read {
+                read_id: rid,
+                name: Some("Read 1".to_string()),
+                modality,
+                primer_id: resolved_primer,
+                min_len,
+                max_len: i32::MAX as u32,
+                strand: Strand::Unstranded,
+                files: None,
+            },
+        );
+        Ok(())
+    }
+
+    /// Update fields of an existing region in `library_spec`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_region(
+        &mut self,
+        region_id: &str,
+        min_len: Option<u32>,
+        max_len: Option<u32>,
+        sequence: Option<&str>,
+        sequence_type: Option<SequenceType>,
+        name: Option<&str>,
+        onlist: Option<&str>,
+        reverse_complement: Option<bool>,
+    ) -> Result<()> {
+        let region_arc = self
+            .library_spec
+            .get(region_id)
+            .ok_or_else(|| anyhow!("Region not found: {}", region_id))?
+            .clone();
+        let mut region = region_arc.write().unwrap();
+
+        if let Some(st) = sequence_type {
+            region.sequence_type = st;
+        }
+        if let Some(n) = name {
+            region.name = n.to_string();
+        }
+        if let Some(seq) = sequence {
+            region.sequence = seq.to_string();
+            if region.sequence_type == SequenceType::Fixed
+                && min_len.is_none()
+                && max_len.is_none()
+            {
+                let len = seq.len() as u32;
+                region.min_len = len;
+                region.max_len = len;
+            }
+        }
+        if let Some(lo) = min_len {
+            region.min_len = lo;
+        }
+        if let Some(hi) = max_len {
+            region.max_len = hi;
+        }
+        if let Some(wl) = onlist {
+            let rc = reverse_complement
+                .unwrap_or_else(|| region.onlist.as_ref().map(|o| o.rc).unwrap_or(false));
+            region.onlist = Some(Onlist::from_location(wl, rc));
+            if region.region_type.is_barcode() && sequence_type.is_none() {
+                region.sequence_type = SequenceType::Onlist;
+            }
+        } else if let Some(rc) = reverse_complement {
+            let Some(existing) = region.onlist.as_mut() else {
+                bail!(
+                    "Region '{}' has no onlist; pass onlist= to configure a whitelist",
+                    region_id
+                );
+            };
+            existing.rc = rc;
+        }
+        if region.min_len > region.max_len {
+            bail!(
+                "Region '{}' has min_len ({}) > max_len ({})",
+                region_id,
+                region.min_len,
+                region.max_len
+            );
+        }
+        Ok(())
+    }
+
     /// Update read information. If the read does not exist, it will be created.
     pub fn update_read<P: AsRef<Path>>(
         &mut self,
@@ -1755,5 +1891,42 @@ library_spec:
         assert!(report.errors.iter().any(|e| e.contains("missing_primer")));
         assert!(report.errors.iter().any(|e| e.contains("12 bp")));
         assert!(report.errors.iter().any(|e| e.contains("no onlist")));
+    }
+
+    #[test]
+    fn test_update_region_and_add_long_reads() {
+        let mut assay = Assay::from_path("../seqspec_templates/10x_rna_v3.yaml").unwrap();
+        assay
+            .update_region(
+                "rna-cell_barcode",
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some("/tmp/custom_wl.txt"),
+                Some(true),
+            )
+            .unwrap();
+        let bc = assay
+            .library_spec
+            .get("rna-cell_barcode")
+            .unwrap()
+            .read()
+            .unwrap();
+        let onlist = bc.onlist.as_ref().unwrap();
+        assert_eq!(onlist.url, "/tmp/custom_wl.txt");
+        assert_eq!(onlist.urltype, UrlType::Local);
+        assert!(onlist.rc);
+        drop(bc);
+
+        assay
+            .add_long_reads(Modality::RNA, 150, None, None)
+            .unwrap();
+        let read = assay.sequence_spec.get("rna-R1").unwrap();
+        assert_eq!(read.strand, Strand::Unstranded);
+        assert_eq!(read.min_len, 150);
+        assert_eq!(read.max_len, i32::MAX as u32);
+        assert_eq!(read.primer_id, "rna-illumina_p5");
     }
 }

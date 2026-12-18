@@ -396,6 +396,7 @@ fn precellar(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
 
     m.add_class::<pyseqspec::Assay>()?;
+    m.add_function(wrap_pyfunction!(pyseqspec::list_templates, m)?)?;
 
     m.add_class::<align::FastqPipeline>()?;
     m.add_class::<align::AlignmentJob>()?;

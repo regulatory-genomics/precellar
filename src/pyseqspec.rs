@@ -3,8 +3,22 @@ use glob::glob;
 use pyo3::prelude::*;
 use seqspec::{
     seqarc_selection_for_streams, File, Modality, Read, Region, SeqArcReader, SequenceKit,
-    SequenceProtocol,
+    SequenceProtocol, SequenceType,
 };
+
+include!(concat!(env!("OUT_DIR"), "/seqspec_templates.rs"));
+
+/// List built-in seqspec template names bundled with precellar.
+///
+/// Returns
+/// -------
+/// list[str]
+///     Sorted template names accepted by ``Assay.from_template()``.
+#[pyfunction]
+#[pyo3(text_signature = "()")]
+pub fn list_templates() -> Vec<&'static str> {
+    SEQSPEC_TEMPLATES.iter().map(|(name, _)| *name).collect()
+}
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -67,6 +81,35 @@ impl Assay {
             seqspec::Assay::from_path(path)?
         };
         Ok(Assay(assay))
+    }
+
+    /// Load an Assay from a built-in seqspec template by name.
+    ///
+    /// Parameters
+    /// ----------
+    /// name : str
+    ///     Template name (with or without ``.yaml`` suffix), as returned by
+    ///     ``precellar.list_templates()``.
+    ///
+    /// Returns
+    /// -------
+    /// Assay
+    #[classmethod]
+    #[pyo3(signature = (name), text_signature = "(cls, name)")]
+    pub fn from_template(_cls: &Bound<'_, pyo3::types::PyType>, name: &str) -> Result<Self> {
+        let key = name.strip_suffix(".yaml").unwrap_or(name);
+        let (_, yaml) = SEQSPEC_TEMPLATES
+            .iter()
+            .find(|(n, _)| *n == key)
+            .ok_or_else(|| {
+                let names: Vec<&str> = SEQSPEC_TEMPLATES.iter().map(|(n, _)| *n).collect();
+                anyhow::anyhow!(
+                    "Unknown seqspec template '{}'. Available templates: {}",
+                    name,
+                    names.join(", ")
+                )
+            })?;
+        Ok(Assay(seqspec::Assay::from_yaml_str(yaml)?))
     }
 
     /// The assay_id of the Assay object.
@@ -211,6 +254,109 @@ impl Assay {
         let modality = Modality::from_str(modality)?;
         self.0
             .add_illumina_reads(modality, length, forward_strand_workflow)
+    }
+
+    /// Add a default unstranded long-read entry to the Assay object.
+    ///
+    /// Existing reads for `modality` are removed first.
+    ///
+    /// Parameters
+    /// ----------
+    /// modality : str
+    ///     The modality of the read.
+    /// min_len : int, optional
+    ///     Minimum read length in bp (default: 100).
+    /// primer_id : str | None, optional
+    ///     Direct child region_id where sequencing begins. If omitted, the
+    ///     first sequencing-primer region (or first child region) is used.
+    /// read_id : str | None, optional
+    ///     Read identifier (default: ``"{modality}-R1"``).
+    #[pyo3(
+        signature = (modality, *, min_len=100, primer_id=None, read_id=None),
+        text_signature = "($self, modality, *, min_len=100, primer_id=None, read_id=None)",
+    )]
+    pub fn add_long_reads(
+        &mut self,
+        modality: &str,
+        min_len: u32,
+        primer_id: Option<&str>,
+        read_id: Option<&str>,
+    ) -> Result<()> {
+        let modality = Modality::from_str(modality)?;
+        self.0.add_long_reads(modality, min_len, primer_id, read_id)
+    }
+
+    /// Update fields of an existing region in `library_spec`.
+    ///
+    /// Parameters
+    /// ----------
+    /// region_id : str
+    ///     The `region_id` to modify.
+    /// min_len : int | None, optional
+    ///     Minimum region length in bp.
+    /// max_len : int | None, optional
+    ///     Maximum region length in bp.
+    /// sequence : str | None, optional
+    ///     Region sequence. For `fixed` regions, `min_len` and `max_len` are
+    ///     updated to match `len(sequence)` unless explicitly supplied.
+    /// sequence_type : str | None, optional
+    ///     One of `"fixed"`, `"random"`, `"onlist"`, or `"joined"`.
+    /// name : str | None, optional
+    ///     Human-readable region name (used for long-read barcode consensus).
+    /// onlist : Path | str | None, optional
+    ///     Local path or URL to a whitelist file. Populates all required
+    ///     `Onlist` metadata fields automatically.
+    /// reverse_complement : bool | None, optional
+    ///     Whether extracted barcode sequences are reverse-complemented before
+    ///     whitelist matching.
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(
+        signature = (region_id, *, min_len=None, max_len=None, sequence=None, sequence_type=None, name=None, onlist=None, reverse_complement=None),
+        text_signature = "($self, region_id, *, min_len=None, max_len=None, sequence=None, sequence_type=None, name=None, onlist=None, reverse_complement=None)",
+    )]
+    fn update_region(
+        &mut self,
+        region_id: &str,
+        min_len: Option<u32>,
+        max_len: Option<u32>,
+        sequence: Option<&str>,
+        sequence_type: Option<&str>,
+        name: Option<&str>,
+        onlist: Option<Bound<'_, PyAny>>,
+        reverse_complement: Option<bool>,
+    ) -> Result<()> {
+        let st = match sequence_type {
+            Some("fixed") => Some(SequenceType::Fixed),
+            Some("random") => Some(SequenceType::Random),
+            Some("onlist") => Some(SequenceType::Onlist),
+            Some("joined") => Some(SequenceType::Joined),
+            Some(other) => bail!(
+                "Invalid sequence_type '{}'. Expected 'fixed', 'random', 'onlist', or 'joined'",
+                other
+            ),
+            None => None,
+        };
+        let onlist_str: Option<String> = match onlist {
+            Some(obj) => {
+                if let Ok(s) = obj.extract::<String>() {
+                    Some(s)
+                } else {
+                    let p: PathBuf = obj.extract()?;
+                    Some(p.to_string_lossy().into_owned())
+                }
+            }
+            None => None,
+        };
+        self.0.update_region(
+            region_id,
+            min_len,
+            max_len,
+            sequence,
+            st,
+            name,
+            onlist_str.as_deref(),
+            reverse_complement,
+        )
     }
 
     /// Update read information in the Assay object.
