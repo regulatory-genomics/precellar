@@ -246,6 +246,173 @@ impl FastqPipeline {
         Ok(slf)
     }
 
+    /// Preview FASTQ slicing, barcode extraction, and QC without running an aligner.
+    ///
+    /// Processes up to `max_reads` records using the configured seqspec,
+    /// barcode correction settings, and optional middleware, returning
+    /// summary metrics and sample extracted slices.
+    ///
+    /// Parameters
+    /// ----------
+    /// max_reads : int, keyword-only, default=2000
+    ///     Maximum number of records to process.
+    /// num_examples : int, keyword-only, default=10
+    ///     Maximum number of extracted record examples to include.
+    /// correct_barcode : bool, keyword-only, default=True
+    ///     Whether to run barcode correction against the configured whitelist.
+    /// num_threads : int, keyword-only, default=4
+    ///     Number of threads used for FASTQ processing.
+    ///
+    /// Returns
+    /// -------
+    /// dict
+    ///     Summary dictionary with `num_reads`, `is_long_read`, `is_paired_end`,
+    ///     `frac_valid_barcode`, `frac_with_umi`, `fastq`, optional `long_read`,
+    ///     and `examples`.
+    #[pyo3(
+        signature = (*, max_reads=2000, num_examples=10, correct_barcode=true, num_threads=4),
+        text_signature = "($self, *, max_reads=2000, num_examples=10, correct_barcode=True, num_threads=4)",
+    )]
+    pub fn preview<'py>(
+        slf: PyRef<'_, Self>,
+        py: Python<'py>,
+        max_reads: usize,
+        num_examples: usize,
+        correct_barcode: bool,
+        num_threads: u16,
+    ) -> Result<Bound<'py, PyDict>> {
+        if max_reads == 0 {
+            bail!("max_reads must be greater than zero");
+        }
+        if num_threads == 0 {
+            bail!("num_threads must be greater than zero");
+        }
+
+        let mut plan = FastqPlan::new(slf.assays.clone(), slf.modality)
+            .with_barcode_config(slf.barcode_config.clone())
+            .with_max_reads(max_reads);
+        if let Some(sequencing_type) = slf.sequencing_type {
+            plan = plan.with_sequencing_type(sequencing_type);
+        }
+        if let Some(middleware) = slf.middleware.as_ref() {
+            let middleware = middleware
+                .bind(py)
+                .extract::<PyRef<'_, crate::middleware::FloatingBarcodeStage>>()
+                .map_err(|_| {
+                    anyhow::anyhow!(
+                        "middleware must be a precellar.middleware.tfseq.FloatingBarcodeStage"
+                    )
+                })?;
+            plan = middleware.configure_plan(plan, num_threads as usize)?;
+        }
+
+        let mut execution = precellar::threads::with_threads(num_threads as usize, || {
+            plan.build(correct_barcode, max_reads.saturating_mul(512).max(1))
+        })??;
+        let is_long_read = execution.is_long_read();
+        let is_paired_end = execution.is_paired_end();
+
+        let mut num_reads = 0usize;
+        let mut num_valid_barcode = 0usize;
+        let mut num_with_umi = 0usize;
+        let examples = pyo3::types::PyList::empty(py);
+
+        while let Some(batch) = execution.next_batch()? {
+            py.check_signals()?;
+            for rec in batch {
+                num_reads += 1;
+                let has_valid_bc = match &rec.barcode {
+                    Some(bc) => {
+                        if correct_barcode {
+                            bc.corrected.is_some()
+                        } else {
+                            !bc.raw.sequence().is_empty()
+                        }
+                    }
+                    None => false,
+                };
+                if has_valid_bc {
+                    num_valid_barcode += 1;
+                }
+                if rec.umi.is_some() {
+                    num_with_umi += 1;
+                }
+                if examples.len() < num_examples {
+                    let item = PyDict::new(py);
+                    match &rec.barcode {
+                        Some(bc) => {
+                            item.set_item(
+                                "barcode_raw",
+                                String::from_utf8_lossy(bc.raw.sequence()).as_ref(),
+                            )?;
+                            item.set_item(
+                                "barcode_corrected",
+                                bc.corrected
+                                    .as_deref()
+                                    .map(|b| String::from_utf8_lossy(b).into_owned()),
+                            )?;
+                        }
+                        None => {
+                            item.set_item("barcode_raw", py.None())?;
+                            item.set_item("barcode_corrected", py.None())?;
+                        }
+                    }
+                    item.set_item(
+                        "umi",
+                        rec.umi
+                            .as_ref()
+                            .map(|u| String::from_utf8_lossy(u.sequence()).into_owned()),
+                    )?;
+                    for (label, r) in [("read1", &rec.read1), ("read2", &rec.read2)] {
+                        match r {
+                            Some(fq) => {
+                                let seq = fq.sequence();
+                                let prefix = &seq[..seq.len().min(40)];
+                                item.set_item(format!("{label}_len"), seq.len())?;
+                                item.set_item(
+                                    format!("{label}_prefix"),
+                                    String::from_utf8_lossy(prefix).as_ref(),
+                                )?;
+                            }
+                            None => {
+                                item.set_item(format!("{label}_len"), py.None())?;
+                                item.set_item(format!("{label}_prefix"), py.None())?;
+                            }
+                        }
+                    }
+                    examples.append(item)?;
+                }
+            }
+        }
+        let report = execution.finish()?;
+
+        let out = PyDict::new(py);
+        out.set_item("num_reads", num_reads)?;
+        out.set_item("is_long_read", is_long_read)?;
+        out.set_item("is_paired_end", is_paired_end)?;
+        let frac_bc = if num_reads > 0 {
+            num_valid_barcode as f64 / num_reads as f64
+        } else {
+            0.0
+        };
+        let frac_umi = if num_reads > 0 {
+            num_with_umi as f64 / num_reads as f64
+        } else {
+            0.0
+        };
+        out.set_item("frac_valid_barcode", (frac_bc * 10000.0).round() / 10000.0)?;
+        out.set_item("frac_with_umi", (frac_umi * 10000.0).round() / 10000.0)?;
+        out.set_item("fastq", value_into_pyobject(report.fastq.to_json(), py))?;
+        if let Some(lr) = report.long_read {
+            out.set_item("long_read", value_into_pyobject(lr.to_json(), py))?;
+        }
+        for mw in report.middleware {
+            out.set_item(mw.name, value_into_pyobject(mw.metrics, py))?;
+        }
+        out.set_item("examples", examples)?;
+        Ok(out)
+    }
+
     /// Add Rust-backed TFseq floating-barcode middleware.
     ///
     /// Parameters
