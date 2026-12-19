@@ -23,10 +23,19 @@ Follow these four stages in order. Never skip confirmation of the library layout
 ### 1. Identify Library Structure & Gather Requirements
 
 1. Read the user's description (or library diagram image) and check `references/templates-index.md` for the closest built-in template (`precellar.list_templates()`).
-2. If working from an image:
+2. When the library structure or read lengths are uncertain and FASTQ files are available, inspect a small sample first:
+
+```python
+import precellar
+info = precellar.utils.inspect_fastq("/path/to/R1.fastq.gz", max_reads=2000)
+```
+
+   - In `"short-read"` mode (average length <= 500 bp), inspect `length`, `consensus`, `fixed_runs`, and `adapter_hits` to locate fixed linkers, poly-T stretches, and barcode/UMI spans.
+   - In `"long-read"` mode (average length > 500 bp), inspect 5'/3' `adapter_hits` (hit rate, strand balance, and offset from read end), `enriched_kmers` (for custom linkers), and `poly_tail` to determine orientation and whether upstream trimming already removed adapters.
+3. If working from an image:
    - First summarize the 5'→3' region order in plain text (e.g., `P5 -> TruSeqR1 -> BC(16) -> UMI(12) -> polyT -> cDNA -> TruSeqR2 -> P7`) and ask the user to confirm.
    - Look up named primers/adapters (`TruSeqR1`, `NexteraR1`, `ME1`, `TSO`, etc.) in `references/templates-index.md` rather than transcribing bases by eye.
-3. Ask for any missing essentials before writing files:
+4. Ask for any missing essentials before writing files:
    - **Desired output**: gene count matrix (`.h5ad`), ATAC fragments (`.tsv.gz`), or BAM.
    - **Modality & platform**: short-read Illumina vs long-read ONT/PacBio; single-modal vs multi-modal.
    - **RNA `chemistry_strandedness`**: `forward`, `reverse` (most 10x), or `unstranded`. Explain briefly if the user is unsure.
@@ -51,12 +60,15 @@ assay.update_read("rna-R2", fastq="/path/to/R2.fastq.gz")
 ```
 
 - When no built-in template fits, author a YAML following `references/seqspec-guide.md` and load it with `precellar.Assay(path)`.
-- Always validate before proceeding:
+- Always validate before proceeding, and when FASTQ files are attached, run an alignment-free preview to verify slicing and barcode extraction before building any genome alignment job:
 
 ```python
 report = assay.validate(check_files=True)
 assert not report["errors"], report["errors"]
 print(assay)  # show the ASCII layout tree to the user
+
+preview = precellar.FastqPipeline(assay, modality="rna").preview(max_reads=2000)
+# Check preview["fastq"], preview["frac_valid_barcode"], and preview["examples"]
 assay.save("/user/out/assay.yaml")
 ```
 

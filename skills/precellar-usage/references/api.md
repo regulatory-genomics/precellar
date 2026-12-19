@@ -104,6 +104,7 @@ For `GeneQuantificationSink`: `gtf` and `transcriptome_index` are mutually exclu
 | `.with_barcode_correction` | `(*, confidence_threshold=0.9, max_mismatch=1)` |
 | `.with_sequencing_type` | `(sequencing_type)` — `"short-read"` or `"long-read"` |
 | `.with_max_reads` | `(max_reads)` — cap records processed (great for trial runs) |
+| `.preview` | `(*, max_reads=2000, num_examples=10, correct_barcode=True, num_threads=4)` → `dict` (alignment-free slicing, barcode hit rate, QC, and sample slices) |
 | `.with_middleware` | `(middleware)` — `precellar.middleware.tfseq.FloatingBarcodeStage` |
 | `.with_read_name_barcode` | `(pattern, *, read_id=None, barcode_order=None)` |
 | `.align_with` | `(aligner, *, num_threads=8, chunk_size=10000000, mito_dna=["chrM", "M"], temp_dir=None)` → `AlignmentJob` |
@@ -111,6 +112,7 @@ For `GeneQuantificationSink`: `gtf` and `transcriptome_index` are mutually exclu
 
 ## Utilities (`precellar.utils`)
 
+- `inspect_fastq(in_fq, *, max_reads=2000, mode='auto', end_window=250, consensus_threshold=0.8, kmer_size=12, input_compression=None)` — samples up to `max_reads` records and returns length statistics plus mode-specific structural clues (`consensus`/`fixed_runs`/`adapter_hits` for short-read; 5'/3' `adapter_hits`/`enriched_kmers`/`poly_tail` for long-read). `mode='auto'` uses the 500 bp average-length threshold.
 - `trim_fastq(in_fq, out_fq, length, ...)` — truncates each read to `length` bases (does **not** limit record count; use `FastqPipeline.with_max_reads(n)` for trial runs).
 - `strip_barcode_from_fastq(in_fq, out_fq, *, regex, out_barcode, from_description=False, ...)`
 - `extract_barcode_from_name(in_fq, *, out_fq=None, rename=None, get_barcode=None, barcode_fq=None, ...)`
