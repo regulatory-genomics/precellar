@@ -22,9 +22,6 @@ dynamic = ["version"]
 [tool.maturin]
 features = ["pyo3/extension-module"]
 manifest-path = "Cargo.toml"
-include = [
-    { path = "skills/precellar-usage/**/*", format = ["sdist", "wheel"] },
-]
 
 [project.urls]
 Homepage = "https://lab.kaizhang.org/precellar/"
