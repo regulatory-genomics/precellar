@@ -37,7 +37,7 @@ Load any template directly via `precellar.Assay.from_template("<name>")` (or lis
 
 | Template | Modality | Notes |
 | --- | --- | --- |
-| `10x_lr_rna_BLAZE` | rna | ONT 10x RNA (`strand: unstranded`, TSO at 3' end of cDNA) |
+| `10x_rna_v3_flt_seq` | rna | ONT 10x 3' v3.1 full-length cDNA (FLT-seq / BLAZE; `strand: unstranded`, TSO at 3' end of cDNA) |
 | `scNanoATAC` | atac | ONT ATAC with dual barcodes on both 5' and 3' ends (`reverse_complement: true` on 3' copies, shared `name` for consensus) |
 
 ## Standard Primer & Adapter Sequences (5'→3' Forward)

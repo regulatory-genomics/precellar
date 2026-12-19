@@ -21,14 +21,7 @@ sequence_spec:
   min_len: 100
   max_len: 2147483647
   strand: unstranded
-  files:
-  - file_id: 2112_TAG_test_2.pass.fastq.gz
-    filename: 2112_TAG_test_2.pass.fastq.gz
-    filetype: fastq
-    filesize: 0
-    url: /data2/xurui/data/scNanoATAC-seq2/technical/2112_TAG_test_2.pass.fastq.gz
-    urltype: local
-    md5: ""
+  files: null
 library_spec:
 - !Region
   region_id: atac
@@ -63,7 +56,7 @@ library_spec:
       filename: 96_barcode.txt
       filetype: txt
       filesize: 0
-      url: /data2/xurui/data/scNanoATAC-seq2/96_barcode_seq_only.txt
+      url: 96_barcode_seq_only.txt
       urltype: local
       md5: ""
       location: local
@@ -91,7 +84,7 @@ library_spec:
       filename: 96_barcode.txt
       filetype: txt
       filesize: 0
-      url: /data2/xurui/data/scNanoATAC-seq2/96_barcode_seq_only.txt
+      url: 96_barcode_seq_only.txt
       urltype: local
       md5: ""
       location: local
@@ -139,7 +132,7 @@ library_spec:
       filename: 96_barcode.txt
       filetype: txt
       filesize: 0
-      url: /data2/xurui/data/scNanoATAC-seq2/96_barcode_seq_only.txt
+      url: 96_barcode_seq_only.txt
       urltype: local
       md5: ""
       location: local
@@ -168,7 +161,7 @@ library_spec:
       filename: 96_barcode.txt
       filetype: txt
       filesize: 0
-      url: /data2/xurui/data/scNanoATAC-seq2/96_barcode_seq_only.txt
+      url: 96_barcode_seq_only.txt
       urltype: local
       md5: ""
       location: local
