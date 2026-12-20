@@ -16,12 +16,35 @@ The keys below correspond directly to `precellar-core/src/qc.rs`.
 
 | Key | Present When |
 | --- | --- |
+| `funnel` | Always (unified retention table with `input_count` as common denominator) |
 | `fastq` | Always |
 | `alignment` | Always |
 | `gene_quantification` | `GeneQuantificationSink` is used |
 | `fragment` | `FragmentsSink` is used |
 | `long_read` | Long-read assay |
 | `<middleware>` | `with_middleware(...)` is used (e.g., `tfseq`) |
+
+## `funnel` — Unified Read-Retention Funnel
+
+Every stage shares the same denominator (`input_count`, in `reads` for single-end/long-read or `read_pairs` for paired-end), showing both cumulative retention (`frac_of_input`) and step-to-step retention (`frac_of_prev`):
+
+```json
+{
+  "unit": "reads",
+  "input_count": 100000,
+  "stages": [
+    {"stage": "input",              "count": 100000, "frac_of_input": 1.000, "frac_of_prev": 1.000},
+    {"stage": "passed_fastq",       "count":  98500, "frac_of_input": 0.985, "frac_of_prev": 0.985},
+    {"stage": "valid_barcode",      "count":  91000, "frac_of_input": 0.910, "frac_of_prev": 0.924},
+    {"stage": "mapped",             "count":  86000, "frac_of_input": 0.860, "frac_of_prev": 0.945},
+    {"stage": "confidently_mapped", "count":  79000, "frac_of_input": 0.790, "frac_of_prev": 0.919},
+    {"stage": "transcriptomic",     "count":  68000, "frac_of_input": 0.680, "frac_of_prev": 0.861},
+    {"stage": "unique_umi",         "count":  39000, "frac_of_input": 0.390, "frac_of_prev": 0.574}
+  ]
+}
+```
+
+Start triage by locating the stage with the largest drop in `frac_of_prev`, then inspect that stage's detailed breakdown below.
 
 ## `fastq` — Read Slicing & Base Quality
 
@@ -52,9 +75,18 @@ The keys below correspond directly to `precellar-core/src/qc.rs`.
   "frac_confidently_mapped": 0.88,
   "frac_unmapped": 0.05,
   "frac_valid_barcode": 0.92,
-  "frac_mitochondrial": 0.04
+  "frac_mitochondrial": 0.04,
+  "mapping_breakdown": {
+    "total": 92000,
+    "uniquely_mapped_high_qual": 0.88,
+    "uniquely_mapped_low_qual": 0.03,
+    "multimapped": 0.04,
+    "unmapped": 0.05
+  }
 }
 ```
+
+`mapping_breakdown` partitions all valid-barcode reads (`total`) into four mutually exclusive categories that sum to `1.0`.
 
 Definitions:
 - `frac_valid_barcode` = reads with a valid barcode / total reads.
@@ -80,7 +112,7 @@ Definitions:
   "mapping": {
     "frac_intronic": 0.12, "frac_exonic": 0.60, "frac_spanning": 0.08,
     "frac_mixed": 0.05, "frac_intergenic": 0.10, "frac_multimapped": 0.03,
-    "frac_discordant": 0.01, "frac_antisense": 0.01
+    "frac_discordant": 0.01, "frac_antisense": 0.01, "frac_unassigned": 0.00
   },
   "quantification": {
     "num_unique_umi": 1200000, "frac_duplicates": 0.42,
@@ -103,10 +135,17 @@ Definitions:
 
 ```json
 {
+  "total_fragments": 103658536,
   "num_unique_fragments": 85000000,
   "frac_duplicates": 0.18,
   "frac_fragment_in_nucleosome_free_region": 0.35,
-  "frac_fragment_flanking_single_nucleosome": 0.28
+  "frac_fragment_flanking_single_nucleosome": 0.28,
+  "size_breakdown": {
+    "total": 82000000,
+    "nfr": 0.36,
+    "mono_nucleosome": 0.29,
+    "multi_nucleosome": 0.35
+  }
 }
 ```
 
