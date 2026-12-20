@@ -49,6 +49,9 @@ Start triage by locating the stage with the largest drop in `frac_of_prev`, then
 
 ```json
 {
+  "input_records": 100000,
+  "passed_records": 99500,
+  "frac_passed": 0.995,
   "frac_reads_with_misformed_structure": {"R1": 0.0, "R2": 0.0},
   "frac_q30_bases": {"umi": 0.93, "barcode": 0.95, "read1": 0.94, "read2": 0.90}
 }
@@ -99,7 +102,7 @@ Definitions:
 | `frac_valid_barcode == 0.0` | Missing `region_type: barcode` or missing/unreadable `onlist` | Check `assay.validate(check_files=True)` and `assay.whitelist(modality)` |
 | `frac_confidently_mapped < 0.5` | Wrong species/genome build, contamination, or untrimmed adapters | Check reference genome and inspect sink metrics |
 | `frac_unmapped > 0.5` with normal `frac_valid_barcode` | Wrong reference or reversed R2 read orientation | Check R2 `strand` and reference genome |
-| `frac_properly_paired < 0.8` | Swapped R1/R2 `strand` or `primer_id` | Compare `sequence_spec` against template |
+| `frac_properly_paired < 0.8` (paired-end only, `sequenced_read_pairs > 0`) | Swapped R1/R2 `strand` or `primer_id` (note: `0.0` is expected for single-target 3' RNA where only R2 aligns to the genome) | Compare `sequence_spec` against template |
 | Unexpected `sequenced_reads` | Wrong FASTQ path or overly broad glob | Inspect `assay.to_yaml()` `files` entries |
 | `frac_mitochondrial > 0.3` (RNA) | Sample quality or library bias (not necessarily a config bug) | Confirm `frac_confidently_mapped` first; report to user |
 
@@ -107,6 +110,8 @@ Definitions:
 
 ```json
 {
+  "total_reads": 92000,
+  "num_transcriptomic": 66240,
   "frac_transcriptomic": 0.72,
   "mapping": {
     "frac_intronic": 0.12, "frac_exonic": 0.60, "frac_spanning": 0.08,

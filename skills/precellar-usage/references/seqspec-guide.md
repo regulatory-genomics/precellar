@@ -195,7 +195,7 @@ Each modality should have exactly one target region. For long reads, the target 
 
 | YAML value | Description |
 |------------|-------------|
-| `barcode` | Cell barcode, sample barcode, or combinatorial index. The only type recognized by `is_barcode()`. Must have `sequence_type: onlist` and an `onlist` configuration with a whitelist to enable barcode correction (short reads) or whitelist matching (long reads). |
+| `barcode` | Cell barcode, sample barcode, or combinatorial index. The only type recognized by `is_barcode()`. Use `sequence_type: onlist` with an `onlist` whitelist for whitelist-based barcode correction (required for long reads). For whitelist-free short-read chemistries (e.g., Drop-seq, CEL-Seq2), use `sequence_type: random` with `onlist: null` (accepts all non-N barcodes without correction) or `sequence_type: onlist` with `onlist: null` (triggers data-driven OrdMag cell-barcode prediction). |
 
 ### UMI Region
 
