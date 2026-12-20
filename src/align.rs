@@ -413,8 +413,8 @@ impl FastqPipeline {
         } else {
             0.0
         };
-        let frac_umi = if num_reads > 0 {
-            num_with_umi as f64 / num_reads as f64
+        let frac_umi = if bc_denom > 0 {
+            num_with_umi as f64 / bc_denom as f64
         } else {
             0.0
         };

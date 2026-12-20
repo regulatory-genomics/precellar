@@ -218,6 +218,9 @@ fn count_read_barcodes(
     builders: &mut BarcodeBuilders,
     max_reads: Option<usize>,
 ) -> Result<()> {
+    if max_reads == Some(0) {
+        return Ok(());
+    }
     let is_reverse = read.is_reverse();
     let count = |record: &noodles_fastq::Record, builders: &mut BarcodeBuilders| {
         if let Ok(segments) = segment_info.split(record) {
@@ -608,7 +611,10 @@ impl WhitelistBuilder {
     /// If a whitelist was provided or cell_calling is false, the provided whitelist will be used.
     /// Otherwise, cell calling will be performed to predict the whitelist.
     pub(crate) fn finish(mut self) -> Whitelist {
-        if self.whitelist_exists || !self.call_cell_enabled {
+        if self.whitelist_exists
+            || !self.call_cell_enabled
+            || !self.barcode_counts.values().any(|&c| c > 0)
+        {
             Whitelist {
                 barcode_counts: self.barcode_counts,
                 mismatch_count: self.mismatch_count,

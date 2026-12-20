@@ -128,7 +128,11 @@ fn smoke_test_assay(
     assay: &Assay,
     modality: &Modality,
     barcode_processor: &BarcodeProcessor,
+    sample_size: usize,
 ) -> Result<Vec<String>> {
+    if sample_size == 0 {
+        return Ok(Vec::new());
+    }
     let mut warnings = Vec::new();
     match barcode_processor {
         BarcodeProcessor::ShortRead(analyzer) => {
@@ -139,7 +143,7 @@ fn smoke_test_assay(
             sample_reads(
                 assay,
                 modality,
-                SMOKE_TEST_SAMPLE_SIZE,
+                sample_size,
                 false,
                 |annotator, record| {
                     let entry = per_read.entry(annotator.read_id.clone()).or_insert((0, 0));
@@ -203,7 +207,7 @@ fn smoke_test_assay(
             sample_reads(
                 assay,
                 modality,
-                SMOKE_TEST_SAMPLE_SIZE,
+                sample_size,
                 true,
                 |_annotator, record| {
                     sampled += 1;
@@ -468,8 +472,8 @@ impl FastqPlan {
                             self.max_reads,
                         )
                     };
-                    barcode_analyzer.summary();
                     if correct_barcode && self.modality != Modality::Spatial {
+                        barcode_analyzer.summary();
                         barcode_analyzer.barcode_correct_options = Some(BarcodeCorrectOptions {
                             bc_confidence_threshold: self.barcode_config.confidence_threshold,
                             max_mismatch: self.barcode_config.max_mismatch,
@@ -525,7 +529,11 @@ impl FastqPlan {
             };
 
             if self.modality != Modality::Spatial {
-                for warning in smoke_test_assay(assay, &self.modality, &barcode_processor)? {
+                let sample_size =
+                    SMOKE_TEST_SAMPLE_SIZE.min(self.max_reads.unwrap_or(SMOKE_TEST_SAMPLE_SIZE));
+                for warning in
+                    smoke_test_assay(assay, &self.modality, &barcode_processor, sample_size)?
+                {
                     warn!("{warning}");
                 }
             }
