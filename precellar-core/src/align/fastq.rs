@@ -92,18 +92,21 @@ fn sample_reads(
     assay: &Assay,
     modality: &Modality,
     sample_size: usize,
+    discard_short: bool,
     mut check: impl FnMut(&FastqAnnotator, &fastq::Record),
 ) -> Result<()> {
     for (read, segment_info) in assay.get_segments_by_modality(*modality) {
         let Some(annotator) = FastqAnnotator::new(&read.read_id, segment_info) else {
             continue;
         };
-        let Some(mut reader) = read.try_open().with_context(|| {
-            format!(
-                "failed to open FASTQ input for assay '{}' read '{}'",
-                assay.assay_id, read.read_id
-            )
-        })?
+        let Some(mut reader) = read
+            .try_open_discarding_short(discard_short)
+            .with_context(|| {
+                format!(
+                    "failed to open FASTQ input for assay '{}' read '{}'",
+                    assay.assay_id, read.read_id
+                )
+            })?
         else {
             continue;
         };
@@ -154,6 +157,7 @@ fn smoke_test_assay(
                 assay,
                 modality,
                 SMOKE_TEST_SAMPLE_SIZE,
+                false,
                 |annotator, record| {
                     sampled += 1;
                     let Ok(segments) = annotator.segment_info.split(record) else {
@@ -209,6 +213,7 @@ fn smoke_test_assay(
                 assay,
                 modality,
                 SMOKE_TEST_SAMPLE_SIZE,
+                true,
                 |_annotator, record| {
                     sampled += 1;
                     if let Ok((result, _)) = extractor.extract_barcode(record) {
@@ -432,6 +437,8 @@ impl FastqPlan {
                 .map(|read| read.read_id.as_str())
                 .collect();
 
+            let discard_short = assay_type == AssayType::LongRead;
+
             let inputs: Vec<(FastqAnnotator, FastqReader)> = assay
                 .get_segments_by_modality(self.modality)
                 .filter_map(|(read, segment_info)| {
@@ -450,7 +457,8 @@ impl FastqPlan {
                                     assay.assay_id,
                                     read.read_id
                                 )
-                            })?;
+                            })?
+                            .with_discard_short(discard_short);
                         Ok((annotator, reader))
                     })
                 })
@@ -1284,7 +1292,7 @@ impl Iterator for BatchedFqReader {
                     let mut buffer = fastq::Record::default();
                     let n = reader
                         .read_record(&mut buffer)
-                        .expect("error reading fastq record");
+                        .unwrap_or_else(|e| panic!("error reading fastq record: {e:#}"));
                     min_read = min_read.min(n);
                     max_read = max_read.max(n);
                     if n > 0 {
