@@ -39,14 +39,15 @@ use crate::timing::{self, Stage};
 use crate::utils::{rev_compl_fastq_record, PrefetchIterator};
 use anyhow::{Context, Result};
 use bstr::BString;
+use indexmap::IndexSet;
 use itertools::Itertools;
-use log::{debug, info};
+use log::{debug, info, warn};
 use noodles_fastq as fastq;
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 use rayon::slice::ParallelSlice;
 use seqspec::{Assay, AssayType, FastqReader, Modality, SegmentInfo, SeqArcContext};
 use smallvec::SmallVec;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver};
 use std::sync::Arc;
@@ -72,6 +73,165 @@ impl Default for BarcodeCorrectionConfig {
             max_mismatch: 1,
         }
     }
+}
+
+/// Sample size for the plan-build smoke test.
+const SMOKE_TEST_SAMPLE_SIZE: usize = 1_000;
+
+/// Structural threshold for the plan-build smoke test: the fraction of
+/// sampled records that must annotate (split or extract) successfully.
+const SMOKE_TEST_STRUCTURAL_THRESHOLD: f64 = 0.7;
+
+/// Content threshold for the plan-build smoke test: the fraction of parsed
+/// records whose barcode fields must hit their whitelists.
+const SMOKE_TEST_CONTENT_THRESHOLD: f64 = 0.9;
+
+/// Samples records from modality FASTQ reads that have an annotator and feeds
+/// each to `check`. Reads without FASTQ input are skipped.
+fn sample_reads(
+    assay: &Assay,
+    modality: &Modality,
+    sample_size: usize,
+    mut check: impl FnMut(&FastqAnnotator, &fastq::Record),
+) -> Result<()> {
+    for (read, segment_info) in assay.get_segments_by_modality(*modality) {
+        let Some(annotator) = FastqAnnotator::new(&read.read_id, segment_info) else {
+            continue;
+        };
+        let Some(mut reader) = read.try_open().with_context(|| {
+            format!(
+                "failed to open FASTQ input for assay '{}' read '{}'",
+                assay.assay_id, read.read_id
+            )
+        })?
+        else {
+            continue;
+        };
+        let mut record = fastq::Record::default();
+        for _ in 0..sample_size {
+            if reader.read_record(&mut record)? == 0 {
+                break;
+            }
+            check(&annotator, &record);
+        }
+    }
+    Ok(())
+}
+
+/// Runs a sampling smoke test of one assay against its configured processor.
+///
+/// Samples records from modality FASTQ reads, runs the extraction path, and
+/// returns one warning per metric below its threshold.
+fn smoke_test_assay(
+    assay: &Assay,
+    modality: &Modality,
+    barcode_processor: &BarcodeProcessor,
+) -> Result<Vec<String>> {
+    let mut warnings = Vec::new();
+    match barcode_processor {
+        BarcodeProcessor::ShortRead(_) => {
+            let mut sampled = 0u64;
+            let mut succeeded = 0u64;
+            let mut onlist_checked = 0u64;
+            let mut onlist_hit = 0u64;
+
+            let mut onlists: HashMap<String, (IndexSet<Vec<u8>>, bool)> = HashMap::new();
+            let modality_region = assay.library_spec.get_modality(modality).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "assay '{}' does not contain modality {}",
+                    assay.assay_id,
+                    modality
+                )
+            })?;
+            for region in &modality_region.read().unwrap().subregions {
+                let region = region.read().unwrap();
+                if let (true, Some(onlist)) = (region.region_type.is_barcode(), &region.onlist) {
+                    onlists.insert(region.region_id.clone(), (onlist.read()?, onlist.rc));
+                }
+            }
+
+            sample_reads(
+                assay,
+                modality,
+                SMOKE_TEST_SAMPLE_SIZE,
+                |annotator, record| {
+                    sampled += 1;
+                    let Ok(segments) = annotator.segment_info.split(record) else {
+                        return;
+                    };
+                    succeeded += 1;
+                    for segment in &segments {
+                        if !segment.is_barcode() {
+                            continue;
+                        }
+                        let Some((onlist, rc)) = onlists.get(segment.region_id()) else {
+                            continue;
+                        };
+                        onlist_checked += 1;
+                        let should_rc = annotator.segment_info.is_reverse() ^ *rc;
+                        let sequence = if should_rc {
+                            seqspec::utils::rev_compl(segment.seq)
+                        } else {
+                            segment.seq.to_vec()
+                        };
+                        if onlist.contains(&sequence) {
+                            onlist_hit += 1;
+                        }
+                    }
+                },
+            )?;
+
+            if sampled > 0 {
+                let ratio = succeeded as f64 / sampled as f64;
+                if ratio < SMOKE_TEST_STRUCTURAL_THRESHOLD {
+                    warnings.push(format!(
+                        "smoke test for assay '{}': structural ratio {:.3} is below {:.2} \
+                         ({succeeded}/{sampled} records annotated); the seqspec layout may not match the data",
+                        assay.assay_id, ratio, SMOKE_TEST_STRUCTURAL_THRESHOLD
+                    ));
+                }
+            }
+            if onlist_checked > 0 {
+                let ratio = onlist_hit as f64 / onlist_checked as f64;
+                if ratio < SMOKE_TEST_CONTENT_THRESHOLD {
+                    warnings.push(format!(
+                        "smoke test for assay '{}': barcode onlist hit ratio {:.3} is below {:.2} \
+                         ({onlist_hit}/{onlist_checked})",
+                        assay.assay_id, ratio, SMOKE_TEST_CONTENT_THRESHOLD
+                    ));
+                }
+            }
+        }
+        BarcodeProcessor::LongRead(extractor) => {
+            let mut sampled = 0u64;
+            let mut extracted = 0u64;
+            sample_reads(
+                assay,
+                modality,
+                SMOKE_TEST_SAMPLE_SIZE,
+                |_annotator, record| {
+                    sampled += 1;
+                    if let Ok((result, _)) = extractor.extract_barcode(record) {
+                        if result.is_success() {
+                            extracted += 1;
+                        }
+                    }
+                },
+            )?;
+
+            if sampled > 0 {
+                let ratio = extracted as f64 / sampled as f64;
+                if ratio < SMOKE_TEST_STRUCTURAL_THRESHOLD {
+                    warnings.push(format!(
+                        "smoke test for assay '{}': barcode extraction ratio {:.3} is below {:.2} \
+                         ({extracted}/{sampled} records)",
+                        assay.assay_id, ratio, SMOKE_TEST_STRUCTURAL_THRESHOLD
+                    ));
+                }
+            }
+        }
+    }
+    Ok(warnings)
 }
 
 /// Consuming builder for a single annotated FASTQ execution.
@@ -358,6 +518,12 @@ impl FastqPlan {
                     BarcodeProcessor::LongRead(barcode_extractor)
                 }
             };
+
+            if self.modality != Modality::Spatial {
+                for warning in smoke_test_assay(assay, &self.modality, &barcode_processor)? {
+                    warn!("{warning}");
+                }
+            }
 
             readers.push(AnnotatedFastqReader::new(
                 inputs,
@@ -1654,7 +1820,7 @@ mod tests {
         let whitelist = directory.join("umi-barcodes.txt");
         std::fs::write(&whitelist, "AACCGGTTAACCGGTT\n").unwrap();
 
-        let mut assay = Assay::from_path("../seqspec_templates/10x_lr_rna_BLAZE.yaml").unwrap();
+        let mut assay = Assay::from_path("../seqspec_templates/10x_rna_v3_flt_seq.yaml").unwrap();
         assay.sequence_spec.get_mut("R1").unwrap().files =
             Some(vec![File::from_fastq(fastq_path, false).unwrap()]);
 

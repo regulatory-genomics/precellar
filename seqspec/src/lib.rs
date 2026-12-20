@@ -822,7 +822,10 @@ impl Assay {
             read_buffer.max_len = max_len.unwrap_or(0) as u32;
         }
 
-        self.verify(&read_buffer, infer_read_length_sample)?;
+        // Data checks moved to the pipeline: precellar-core runs a sampling
+        // smoke test when a FastqPlan is built. The old verify() check only
+        // fits short-read layouts and misreports long-read data.
+        // self.verify(&read_buffer, infer_read_length_sample)?;
         if let Some(region) = self.library_spec.get(&read_buffer.primer_id) {
             if !region.read().unwrap().region_type.is_sequencing_primer() {
                 warn!(
@@ -922,11 +925,10 @@ impl Assay {
     }
 
     /// Verify reads in the sequence spec.
-    pub fn validate_read(&self, read: &Read, sample_size: usize) -> Result<()> {
-        self.verify(read, sample_size)
-    }
-
-    /// Verify reads in the sequence spec.
+    ///
+    /// Superseded by the sampling smoke test that `FastqPlan::build` runs in
+    /// precellar-core. Kept for reference; not called.
+    #[allow(dead_code)]
     fn verify(&self, read: &Read, sample_size: usize) -> Result<()> {
         let region = self
             .library_spec
