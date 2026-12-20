@@ -6,7 +6,10 @@ use std::{
 };
 
 use anndata::{
-    data::utils::{from_csr_data, to_csr_data},
+    data::{
+        utils::{from_csr_data, to_csr_data},
+        Data, Mapping,
+    },
     AnnData, AnnDataOp, ArrayData, AxisArraysOp, ElemCollectionOp,
 };
 use anndata_hdf5::H5;
@@ -21,6 +24,7 @@ use nalgebra_sparse::CsrMatrix;
 use noodles_sam::Header;
 use polars::df;
 use rayon::prelude::*;
+use seqspec::ChemistryStrandedness;
 
 use super::TxAligner;
 use crate::{
@@ -98,9 +102,13 @@ impl Quantifier {
         let mut barcodes = Vec::new();
         let mut bins = Vec::new();
 
+        let mut strandedness = ChemistryStrandedness::Unstranded;
         {
             // Align reads to transcripts
-            let tx_alignments = self.annotator.align(records, &mut qc).flat_map(|aln| {
+            let tx_alignments = self
+                .annotator
+                .align_with_strandedness(records, &mut qc, &mut strandedness)
+                .flat_map(|aln| {
                 if aln
                     .as_ref()
                     .and_then(|x| x.uniquely_mapped_gene())
@@ -173,6 +181,10 @@ impl Quantifier {
         }
         let _span = crate::timing::stage(crate::timing::Stage::WriteDisk);
 
+        // AnnData's chunk writer needs a chunk to infer the matrix type and shape.
+        let empty_chunk = barcodes.is_empty().then_some(());
+        let empty_gene_chunk = || empty_chunk.map(|_| make_csr::<u32>(vec![], num_cols));
+
         let umi_count = umi_cache.finish()?.map(|x| {
             let x = x.unwrap();
             qc.num_unique_umi += x
@@ -181,7 +193,7 @@ impl Quantifier {
                 .sum::<u64>();
             make_csr(x, num_cols)
         });
-        adata.set_x_from_iter(umi_count)?;
+        adata.set_x_from_iter(umi_count.chain(empty_gene_chunk()))?;
 
         let spliced_count = spliced_cache.finish()?.map(|x| {
             let x = x.unwrap();
@@ -191,7 +203,9 @@ impl Quantifier {
                 .sum::<u64>();
             make_csr(x, num_cols)
         });
-        adata.layers().add_iter("spliced", spliced_count)?;
+        adata
+            .layers()
+            .add_iter("spliced", spliced_count.chain(empty_gene_chunk()))?;
 
         let unspliced_count = unspliced_cache.finish()?.map(|x| {
             let x = x.unwrap();
@@ -201,7 +215,9 @@ impl Quantifier {
                 .sum::<u64>();
             make_csr(x, num_cols)
         });
-        adata.layers().add_iter("unspliced", unspliced_count)?;
+        adata
+            .layers()
+            .add_iter("unspliced", unspliced_count.chain(empty_gene_chunk()))?;
 
         let ambiguous_count = ambiguous_cache.finish()?.map(|x| {
             let x = x.unwrap();
@@ -211,17 +227,48 @@ impl Quantifier {
                 .sum::<u64>();
             make_csr(x, num_cols)
         });
-        adata.layers().add_iter("ambiguous", ambiguous_count)?;
+        adata
+            .layers()
+            .add_iter("ambiguous", ambiguous_count.chain(empty_gene_chunk()))?;
 
         let coverage = coverage_cache.finish()?.map(|x| {
             let x = x.unwrap();
             make_csr(x, genome_index.len())
         });
-        adata.obsm().add_iter("fragment_single", coverage)?;
+        adata.obsm().add_iter(
+            "fragment_single",
+            coverage.chain(empty_chunk.map(|_| make_csr::<i32>(vec![], genome_index.len()))),
+        )?;
 
         adata
             .uns()
             .add("reference_sequences", genome_index.get_chrom_sizes())?;
+        let opts = self.annotator.opts();
+        let strandedness = match strandedness {
+            ChemistryStrandedness::Forward => "forward",
+            ChemistryStrandedness::Reverse => "reverse",
+            ChemistryStrandedness::Unstranded => "unstranded",
+        };
+        let provenance = HashMap::<String, Data>::from([
+            (
+                "precellar_version".into(),
+                env!("CARGO_PKG_VERSION").to_owned().into(),
+            ),
+            ("junction_tolerance".into(), opts.junction_tolerance.into()),
+            (
+                "micro_intron_length".into(),
+                opts.micro_intron_length.into(),
+            ),
+            ("min_intron_overlap".into(), opts.min_intron_overlap.into()),
+            ("strandedness".into(), strandedness.to_owned().into()),
+            (
+                "layer_semantics".into(),
+                "X == spliced + unspliced + ambiguous".to_owned().into(),
+            ),
+        ]);
+        adata
+            .uns()
+            .add("precellar_quantification", Mapping::from(provenance))?;
         adata.set_obs_names(barcodes.into())?;
         if let Some(layout) = &self.spatial_layout {
             layout.write_metadata(&adata, &bins, &self.spatial_provenance)?;
@@ -670,6 +717,61 @@ mod tests {
     #[test]
     fn no_runs_for_empty_input() -> Result<()> {
         assert!(sort_runs(std::iter::empty(), 2, None)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn empty_quantification_writes_provenance_and_empty_layers() -> Result<()> {
+        use crate::transcriptome::{Exon, Exons, Transcript, TxAlignOpts};
+        use anndata::Backend;
+        use noodles_sam::header::record::value::{map::ReferenceSequence, Map};
+
+        let header = Header::builder()
+            .add_reference_sequence("chr1", Map::<ReferenceSequence>::new(100.try_into()?))
+            .build();
+        let tx = Transcript {
+            id: "tx1".into(),
+            chrom: "chr1".into(),
+            start: 0,
+            end: 50,
+            strand: bed_utils::bed::Strand::Forward,
+            gene_id: "gene1".into(),
+            gene_name: "Gene1".into(),
+            exons: Exons(vec![Exon { start: 0, end: 50 }]),
+        };
+        let opts = TxAlignOpts {
+            micro_intron_length: 12,
+            junction_tolerance: 4,
+            min_intron_overlap: 5,
+        };
+        let annotator =
+            TxAligner::new(vec![tx], header.clone(), Some(ChemistryStrandedness::Forward))
+                .with_opts(opts);
+        let quantifier = Quantifier::new(annotator)?;
+        let dir = tempfile::tempdir()?;
+        let output = dir.path().join("empty.h5ad");
+        quantifier.quantify(&header, std::iter::empty(), &output)?;
+
+        let adata: AnnData<H5> = AnnData::open(H5::open(&output)?)?;
+        assert_eq!(adata.n_obs(), 0);
+        assert_eq!(adata.n_vars(), 1);
+        let f = hdf5_metno::File::open(&output)?;
+        assert!(f.link_exists("uns/precellar_quantification/precellar_version"));
+        assert!(f.link_exists("uns/precellar_quantification/layer_semantics"));
+        assert_eq!(
+            f.dataset("uns/precellar_quantification/junction_tolerance")?
+                .read_scalar::<u64>()?,
+            4
+        );
+        assert_eq!(
+            f.dataset("uns/precellar_quantification/micro_intron_length")?
+                .read_scalar::<u64>()?,
+            12
+        );
+        let strandedness: hdf5_metno::types::VarLenUnicode = f
+            .dataset("uns/precellar_quantification/strandedness")?
+            .read_scalar()?;
+        assert_eq!(strandedness.as_str(), "forward");
         Ok(())
     }
 }
