@@ -864,7 +864,9 @@ fn assemble_report(
     report: precellar::align::RunReport,
     output_qc: Option<(String, Value)>,
 ) -> Value {
+    let funnel = build_funnel(&report, output_qc.as_ref());
     let mut qc_metrics = Map::new();
+    qc_metrics.insert("funnel".to_owned(), funnel);
     if let Some((name, metrics)) = output_qc {
         qc_metrics.insert(name, metrics);
     }
@@ -877,6 +879,89 @@ fn assemble_report(
     qc_metrics.insert("fastq".to_owned(), report.fastq.fastq.to_json());
     qc_metrics.insert("alignment".to_owned(), report.alignment.to_json());
     Value::Object(qc_metrics)
+}
+
+fn build_funnel(
+    report: &precellar::align::RunReport,
+    output_qc: Option<&(String, Value)>,
+) -> Value {
+    let paired = report.alignment.sequenced_pairs() > 0;
+    let unit = if paired { "read_pairs" } else { "reads" };
+    let input = {
+        let fq_in = report.fastq.fastq.input_records();
+        if fq_in > 0 {
+            fq_in
+        } else if paired {
+            report.alignment.sequenced_pairs()
+        } else {
+            report.alignment.sequenced_reads()
+        }
+    };
+    let mut stages: Vec<(&str, u64)> = vec![("input", input)];
+    if report.fastq.fastq.input_records() > 0 {
+        stages.push(("passed_fastq", report.fastq.fastq.passed_records()));
+    }
+    if paired {
+        stages.push(("valid_barcode", report.alignment.valid_barcode_pairs()));
+        stages.push(("properly_paired", report.alignment.properly_paired_barcoded()));
+    } else {
+        stages.push(("valid_barcode", report.alignment.valid_barcode_reads()));
+        stages.push(("mapped", report.alignment.mapped_barcoded_reads()));
+        stages.push((
+            "confidently_mapped",
+            report.alignment.confidently_mapped_reads(),
+        ));
+    }
+    if let Some((name, metrics)) = output_qc {
+        if name == "gene_quantification" {
+            if let Some(n) = metrics.get("num_transcriptomic").and_then(Value::as_u64) {
+                stages.push(("transcriptomic", n));
+            }
+            if let Some(n) = metrics
+                .get("quantification")
+                .and_then(|q| q.get("num_unique_umi"))
+                .and_then(Value::as_u64)
+            {
+                stages.push(("unique_umi", n));
+            }
+        } else if name == "fragment" {
+            if let Some(n) = metrics.get("total_fragments").and_then(Value::as_u64) {
+                stages.push(("valid_fragments", n));
+            }
+            if let Some(n) = metrics.get("num_unique_fragments").and_then(Value::as_u64) {
+                stages.push(("unique_fragments", n));
+            }
+        }
+    }
+
+    let safe = |num: u64, den: u64| -> f64 {
+        if den == 0 {
+            0.0
+        } else {
+            num as f64 / den as f64
+        }
+    };
+
+    let mut prev = input;
+    let stage_values: Vec<Value> = stages
+        .into_iter()
+        .map(|(name, count)| {
+            let entry = serde_json::json!({
+                "stage": name,
+                "count": count,
+                "frac_of_input": safe(count, input),
+                "frac_of_prev": safe(count, prev),
+            });
+            prev = count;
+            entry
+        })
+        .collect();
+
+    serde_json::json!({
+        "unit": unit,
+        "input_count": input,
+        "stages": stage_values,
+    })
 }
 
 fn value_into_pyobject<'py>(val: Value, py: Python<'py>) -> Bound<'py, PyAny> {

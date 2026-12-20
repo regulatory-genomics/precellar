@@ -1207,6 +1207,7 @@ fn process_chunk<'a, I: IntoIterator<Item = &'a SmallVec<[fastq::Record; 4]>>>(
     let annotated = chunk
         .into_iter()
         .flat_map(|records| {
+            qc.num_input_records += 1;
             let fq = records
                 .iter()
                 .enumerate()
@@ -1247,6 +1248,7 @@ fn process_chunk<'a, I: IntoIterator<Item = &'a SmallVec<[fastq::Record; 4]>>>(
             if fq.barcode.is_none() || (expects_umi && fq.umi.is_none()) {
                 None
             } else {
+                qc.num_passed_records += 1;
                 Some(fq)
             }
         })
