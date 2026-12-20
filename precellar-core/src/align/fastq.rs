@@ -39,7 +39,6 @@ use crate::timing::{self, Stage};
 use crate::utils::{rev_compl_fastq_record, PrefetchIterator};
 use anyhow::{Context, Result};
 use bstr::BString;
-use indexmap::IndexSet;
 use itertools::Itertools;
 use log::{debug, info, warn};
 use noodles_fastq as fastq;
@@ -132,26 +131,10 @@ fn smoke_test_assay(
 ) -> Result<Vec<String>> {
     let mut warnings = Vec::new();
     match barcode_processor {
-        BarcodeProcessor::ShortRead(_) => {
-            let mut sampled = 0u64;
-            let mut succeeded = 0u64;
+        BarcodeProcessor::ShortRead(analyzer) => {
+            let mut per_read: HashMap<String, (u64, u64)> = HashMap::new();
             let mut onlist_checked = 0u64;
             let mut onlist_hit = 0u64;
-
-            let mut onlists: HashMap<String, (IndexSet<Vec<u8>>, bool)> = HashMap::new();
-            let modality_region = assay.library_spec.get_modality(modality).ok_or_else(|| {
-                anyhow::anyhow!(
-                    "assay '{}' does not contain modality {}",
-                    assay.assay_id,
-                    modality
-                )
-            })?;
-            for region in &modality_region.read().unwrap().subregions {
-                let region = region.read().unwrap();
-                if let (true, Some(onlist)) = (region.region_type.is_barcode(), &region.onlist) {
-                    onlists.insert(region.region_id.clone(), (onlist.read()?, onlist.rc));
-                }
-            }
 
             sample_reads(
                 assay,
@@ -159,40 +142,48 @@ fn smoke_test_assay(
                 SMOKE_TEST_SAMPLE_SIZE,
                 false,
                 |annotator, record| {
-                    sampled += 1;
+                    let entry = per_read.entry(annotator.read_id.clone()).or_insert((0, 0));
+                    entry.0 += 1;
                     let Ok(segments) = annotator.segment_info.split(record) else {
                         return;
                     };
-                    succeeded += 1;
+                    entry.1 += 1;
                     for segment in &segments {
                         if !segment.is_barcode() {
                             continue;
                         }
-                        let Some((onlist, rc)) = onlists.get(segment.region_id()) else {
-                            continue;
-                        };
-                        onlist_checked += 1;
-                        let should_rc = annotator.segment_info.is_reverse() ^ *rc;
+                        let should_rc = annotator.segment_info.is_reverse()
+                            ^ analyzer.should_rc(segment.region_id());
                         let sequence = if should_rc {
                             seqspec::utils::rev_compl(segment.seq)
                         } else {
                             segment.seq.to_vec()
                         };
-                        if onlist.contains(&sequence) {
+                        let Some(hit) = analyzer.contains_exact(segment.region_id(), &sequence)
+                        else {
+                            continue;
+                        };
+                        onlist_checked += 1;
+                        if hit {
                             onlist_hit += 1;
                         }
                     }
                 },
             )?;
 
-            if sampled > 0 {
-                let ratio = succeeded as f64 / sampled as f64;
-                if ratio < SMOKE_TEST_STRUCTURAL_THRESHOLD {
-                    warnings.push(format!(
-                        "smoke test for assay '{}': structural ratio {:.3} is below {:.2} \
-                         ({succeeded}/{sampled} records annotated); the seqspec layout may not match the data",
-                        assay.assay_id, ratio, SMOKE_TEST_STRUCTURAL_THRESHOLD
-                    ));
+            let mut read_ids: Vec<&String> = per_read.keys().collect();
+            read_ids.sort();
+            for read_id in read_ids {
+                let (sampled, succeeded) = per_read[read_id];
+                if sampled > 0 {
+                    let ratio = succeeded as f64 / sampled as f64;
+                    if ratio < SMOKE_TEST_STRUCTURAL_THRESHOLD {
+                        warnings.push(format!(
+                            "smoke test for assay '{}' read '{}': structural ratio {:.3} is below {:.2} \
+                             ({succeeded}/{sampled} records annotated); the seqspec layout may not match the data",
+                            assay.assay_id, read_id, ratio, SMOKE_TEST_STRUCTURAL_THRESHOLD
+                        ));
+                    }
                 }
             }
             if onlist_checked > 0 {
@@ -362,6 +353,7 @@ impl FastqPlan {
                 .map(|r| indicatif::HumanCount(r.annotation.num_reads() as u64).to_string())
                 .join(" + ")
         };
+        let has_middleware = !self.stages.is_empty();
         Ok(FastqExecution {
             source: reader,
             stages: self.stages,
@@ -370,8 +362,8 @@ impl FastqPlan {
             num_records,
             read_summary: n_reads,
             paired_end,
-            max_reads: self.max_reads,
-            reads_emitted: 0,
+            has_middleware,
+            post_middleware_records: 0,
             finished: false,
         })
     }
@@ -469,7 +461,12 @@ impl FastqPlan {
                     let mut barcode_analyzer = if self.modality == Modality::Spatial {
                         BarcodeAnalyzer::passthrough(assay, self.modality)
                     } else {
-                        BarcodeAnalyzer::new(assay, self.modality)
+                        BarcodeAnalyzer::new_with_options(
+                            assay,
+                            self.modality,
+                            correct_barcode,
+                            self.max_reads,
+                        )
                     };
                     barcode_analyzer.summary();
                     if correct_barcode && self.modality != Modality::Spatial {
@@ -537,10 +534,11 @@ impl FastqPlan {
                 inputs,
                 barcode_processor,
                 chunk_size,
+                self.max_reads,
             ));
         }
 
-        Ok(MultiAnnotatedFqReader::new(readers))
+        Ok(MultiAnnotatedFqReader::new(readers, self.max_reads))
     }
 }
 
@@ -556,6 +554,10 @@ pub struct FastqReport {
     pub long_read: Option<QcLongRead>,
     /// Stage-specific reports in middleware registration order.
     pub middleware: Vec<MiddlewareQcReport>,
+    /// Whether the execution processed paired-end target reads.
+    pub paired_end: bool,
+    /// Number of logical records surviving middleware, when middleware was active.
+    pub post_middleware_records: Option<u64>,
 }
 
 /// Stateful, one-shot execution of a prepared [`FastqPlan`].
@@ -576,8 +578,8 @@ pub struct FastqExecution {
     num_records: usize,
     read_summary: String,
     paired_end: bool,
-    max_reads: Option<usize>,
-    reads_emitted: usize,
+    has_middleware: bool,
+    post_middleware_records: u64,
     finished: bool,
 }
 
@@ -628,13 +630,6 @@ impl FastqExecution {
         }
 
         loop {
-            if let Some(limit) = self.max_reads {
-                if self.reads_emitted >= limit {
-                    self.stages.finish()?;
-                    self.finished = true;
-                    return Ok(None);
-                }
-            }
             let Some((batch, qc, qc_long_read)) = self.source.next() else {
                 self.stages.finish()?;
                 self.finished = true;
@@ -644,13 +639,9 @@ impl FastqExecution {
             if let (Some(total), Some(local)) = (&mut self.qc_long_read, qc_long_read) {
                 total.extend(std::iter::once(local));
             }
-            let mut batch = self.stages.process(batch)?;
-            if let Some(limit) = self.max_reads {
-                let remaining = limit.saturating_sub(self.reads_emitted);
-                if batch.len() > remaining {
-                    batch.truncate(remaining);
-                }
-                self.reads_emitted += batch.len();
+            let batch = self.stages.process(batch)?;
+            if self.has_middleware {
+                self.post_middleware_records += batch.len() as u64;
             }
             if !batch.is_empty() {
                 return Ok(Some(batch));
@@ -672,6 +663,8 @@ impl FastqExecution {
             fastq: self.qc,
             long_read: self.qc_long_read,
             middleware: self.stages.reports(),
+            paired_end: self.paired_end,
+            post_middleware_records: self.has_middleware.then_some(self.post_middleware_records),
         })
     }
 }
@@ -1032,15 +1025,22 @@ impl BarcodeProcessor {
 struct MultiAnnotatedFqReader {
     readers: Vec<AnnotatedFastqReader>,
     current: usize,
+    remaining_records: Option<usize>,
 }
 
 impl Iterator for MultiAnnotatedFqReader {
     type Item = (Vec<AnnotatedFastq>, QcFastq, Option<QcLongRead>);
 
     fn next(&mut self) -> Option<Self::Item> {
+        if self.remaining_records == Some(0) {
+            return None;
+        }
         let reader = self.readers.get_mut(self.current)?;
-        if let Some(chunk) = reader.next() {
-            Some(chunk)
+        if let Some((records, qc, qc_lr)) = reader.next_limited(self.remaining_records) {
+            if let Some(rem) = &mut self.remaining_records {
+                *rem = rem.saturating_sub(qc.num_input_records as usize);
+            }
+            Some((records, qc, qc_lr))
         } else {
             self.current += 1;
             self.next()
@@ -1049,10 +1049,11 @@ impl Iterator for MultiAnnotatedFqReader {
 }
 
 impl MultiAnnotatedFqReader {
-    fn new(readers: Vec<AnnotatedFastqReader>) -> Self {
+    fn new(readers: Vec<AnnotatedFastqReader>, max_reads: Option<usize>) -> Self {
         Self {
             readers,
             current: 0,
+            remaining_records: max_reads,
         }
     }
 
@@ -1138,6 +1139,7 @@ impl AnnotatedFastqReader {
         iter: T,
         barcode_processor: BarcodeProcessor,
         chunk_size: usize,
+        max_records: Option<usize>,
     ) -> Self {
         let (annotators, readers): (Vec<_>, Vec<_>) = iter.into_iter().unzip();
         Self {
@@ -1146,6 +1148,8 @@ impl AnnotatedFastqReader {
                 BatchedFqReader {
                     readers,
                     batch_size: chunk_size,
+                    max_records,
+                    records_read: 0,
                 },
                 1,
             ),
@@ -1155,14 +1159,21 @@ impl AnnotatedFastqReader {
     fn is_paired_end(&self) -> bool {
         self.annotation.is_paired_end()
     }
-}
 
-impl Iterator for AnnotatedFastqReader {
-    type Item = (Vec<AnnotatedFastq>, QcFastq, Option<QcLongRead>);
-
-    fn next(&mut self) -> Option<Self::Item> {
+    fn next_limited(
+        &mut self,
+        max_records: Option<usize>,
+    ) -> Option<(Vec<AnnotatedFastq>, QcFastq, Option<QcLongRead>)> {
+        if max_records == Some(0) {
+            return None;
+        }
         // Synchronized record groups are already assembled by BatchedFqReader.
-        let chunk = self.readers.next()?;
+        let mut chunk = self.readers.next()?;
+        if let Some(limit) = max_records {
+            if chunk.len() > limit {
+                chunk.truncate(limit);
+            }
+        }
 
         let parallel_chunk_size = (chunk.len() / 128).max(1);
         let annotation = &self.annotation;
@@ -1183,6 +1194,14 @@ impl Iterator for AnnotatedFastqReader {
             }
         }
         Some((records, qc, qc_long_read))
+    }
+}
+
+impl Iterator for AnnotatedFastqReader {
+    type Item = (Vec<AnnotatedFastq>, QcFastq, Option<QcLongRead>);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.next_limited(None)
     }
 }
 
@@ -1273,6 +1292,8 @@ fn process_chunk<'a, I: IntoIterator<Item = &'a SmallVec<[fastq::Record; 4]>>>(
 struct BatchedFqReader {
     readers: Vec<FastqReader>,
     batch_size: usize,
+    max_records: Option<usize>,
+    records_read: usize,
 }
 
 impl Iterator for BatchedFqReader {
@@ -1282,9 +1303,10 @@ impl Iterator for BatchedFqReader {
         let mut batch = Vec::new();
         let mut accumulated_length = 0;
 
-        // Read records from all readers until reaching the batch size.
-        // while loop for vertical iteration; readers.iter_mut() for horizontal iteration.
-        while accumulated_length < self.batch_size {
+        // Read records from all readers until reaching the batch size or record budget.
+        while accumulated_length < self.batch_size
+            && self.max_records.map_or(true, |limit| self.records_read < limit)
+        {
             let mut max_read = 0;
             let mut min_read = usize::MAX;
             let records: SmallVec<[_; 4]> = self
@@ -1322,10 +1344,15 @@ impl Iterator for BatchedFqReader {
                     "read names mismatch"
                 );
                 batch.push(records);
+                self.records_read += 1;
             }
         }
 
-        Some(batch)
+        if batch.is_empty() {
+            None
+        } else {
+            Some(batch)
+        }
     }
 }
 

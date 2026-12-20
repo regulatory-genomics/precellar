@@ -608,7 +608,7 @@ impl FastqReader {
         }
     }
 
-    fn read_record_unchecked(&mut self, record: &mut fastq::Record) -> Result<usize> {
+    pub fn read_record_unchecked(&mut self, record: &mut fastq::Record) -> Result<usize> {
         Ok(self.reader.read_record(record)?)
     }
 

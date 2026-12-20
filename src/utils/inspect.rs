@@ -343,7 +343,7 @@ pub fn inspect_fastq<'py>(
         "short-read" => "short-read",
         "long-read" => "long-read",
         _ => {
-            if mean_len > ASSAY_LENGTH_THRESHOLD {
+            if mean_len >= ASSAY_LENGTH_THRESHOLD {
                 "long-read"
             } else {
                 "short-read"
@@ -402,7 +402,7 @@ pub fn inspect_fastq<'py>(
         let mut consensus = Vec::with_capacity(max_pos);
         for i in 0..max_pos {
             let tot = totals[i];
-            if tot == 0 {
+            if tot == 0 || tot * 2 < n {
                 consensus.push(b'N');
                 continue;
             }

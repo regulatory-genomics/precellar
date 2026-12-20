@@ -197,14 +197,15 @@ impl Assay {
                             "fixed region '{}' has an empty sequence",
                             child.region_id
                         ));
-                    } else if child.min_len == child.max_len
-                        && child.sequence.len() != child.min_len as usize
+                    } else if !(child.min_len as usize..=child.max_len as usize)
+                        .contains(&child.sequence.len())
                     {
                         let msg = format!(
-                            "fixed region '{}' sequence length ({}) does not match min_len/max_len ({})",
+                            "fixed region '{}' sequence length ({}) is outside min_len..=max_len ({}..={})",
                             child.region_id,
                             child.sequence.len(),
-                            child.min_len
+                            child.min_len,
+                            child.max_len
                         );
                         if child.region_type.is_sequencing_primer() {
                             report.warnings.push(msg);
@@ -326,8 +327,8 @@ impl Assay {
                     Some(p) => {
                         let p = p.read().unwrap();
                         if !p.region_type.is_sequencing_primer() {
-                            report.warnings.push(format!(
-                                "read '{}' primer_id '{}' has region_type '{:?}', which is not a standard sequencing primer",
+                            report.errors.push(format!(
+                                "read '{}' primer_id '{}' has region_type '{:?}', which is not a sequencing primer (required by get_segments)",
                                 read.read_id, read.primer_id, p.region_type
                             ));
                         }
@@ -617,8 +618,8 @@ impl Assay {
     /// Add a default unstranded long-read entry to the sequence spec.
     ///
     /// Existing reads for `modality` are removed first. When `primer_id` is not
-    /// provided, the first sequencing-primer child region (or the first child
-    /// region if none has a primer type) is selected.
+    /// provided, the first sequencing-primer child region before the target
+    /// region is selected.
     pub fn add_long_reads(
         &mut self,
         modality: Modality,
@@ -636,24 +637,48 @@ impl Assay {
             bail!("Modality '{}' has no child regions", modality);
         }
 
+        let target_idx = top
+            .subregions
+            .iter()
+            .position(|r| r.read().unwrap().region_type.is_target());
+        let before_target = match target_idx {
+            Some(idx) => &top.subregions[..idx],
+            None => &top.subregions[..],
+        };
+
         let resolved_primer = if let Some(pid) = primer_id {
-            let exists = top
+            let found = top
                 .subregions
                 .iter()
-                .any(|r| r.read().unwrap().region_id == pid);
-            if !exists {
-                bail!(
+                .find(|r| r.read().unwrap().region_id == pid);
+            match found {
+                None => bail!(
                     "primer_id '{}' is not a direct child of modality '{}'",
                     pid,
                     modality
-                );
+                ),
+                Some(r) => {
+                    let r = r.read().unwrap();
+                    if !r.region_type.is_sequencing_primer() {
+                        bail!(
+                            "primer_id '{}' has region_type '{:?}', which is not a sequencing primer",
+                            pid,
+                            r.region_type
+                        );
+                    }
+                    pid.to_string()
+                }
             }
-            pid.to_string()
         } else {
-            top.subregions
+            before_target
                 .iter()
                 .find(|r| r.read().unwrap().region_type.is_sequencing_primer())
-                .unwrap_or(&top.subregions[0])
+                .ok_or_else(|| {
+                    anyhow!(
+                        "No sequencing primer region found before target in modality '{}'; add a custom_primer region or pass primer_id explicitly",
+                        modality
+                    )
+                })?
                 .read()
                 .unwrap()
                 .region_id
@@ -699,39 +724,40 @@ impl Assay {
             .ok_or_else(|| anyhow!("Region not found: {}", region_id))?
             .clone();
         let mut region = region_arc.write().unwrap();
+        let mut updated = region.clone();
 
         if let Some(st) = sequence_type {
-            region.sequence_type = st;
+            updated.sequence_type = st;
         }
         if let Some(n) = name {
-            region.name = n.to_string();
+            updated.name = n.to_string();
         }
         if let Some(seq) = sequence {
-            region.sequence = seq.to_string();
-            if region.sequence_type == SequenceType::Fixed
+            updated.sequence = seq.to_string();
+            if updated.sequence_type == SequenceType::Fixed
                 && min_len.is_none()
                 && max_len.is_none()
             {
                 let len = seq.len() as u32;
-                region.min_len = len;
-                region.max_len = len;
+                updated.min_len = len;
+                updated.max_len = len;
             }
         }
         if let Some(lo) = min_len {
-            region.min_len = lo;
+            updated.min_len = lo;
         }
         if let Some(hi) = max_len {
-            region.max_len = hi;
+            updated.max_len = hi;
         }
         if let Some(wl) = onlist {
             let rc = reverse_complement
-                .unwrap_or_else(|| region.onlist.as_ref().map(|o| o.rc).unwrap_or(false));
-            region.onlist = Some(Onlist::from_location(wl, rc));
-            if region.region_type.is_barcode() && sequence_type.is_none() {
-                region.sequence_type = SequenceType::Onlist;
+                .unwrap_or_else(|| updated.onlist.as_ref().map(|o| o.rc).unwrap_or(false));
+            updated.onlist = Some(Onlist::from_location(wl, rc));
+            if updated.region_type.is_barcode() && sequence_type.is_none() {
+                updated.sequence_type = SequenceType::Onlist;
             }
         } else if let Some(rc) = reverse_complement {
-            let Some(existing) = region.onlist.as_mut() else {
+            let Some(existing) = updated.onlist.as_mut() else {
                 bail!(
                     "Region '{}' has no onlist; pass onlist= to configure a whitelist",
                     region_id
@@ -739,14 +765,15 @@ impl Assay {
             };
             existing.rc = rc;
         }
-        if region.min_len > region.max_len {
+        if updated.min_len > updated.max_len {
             bail!(
                 "Region '{}' has min_len ({}) > max_len ({})",
                 region_id,
-                region.min_len,
-                region.max_len
+                updated.min_len,
+                updated.max_len
             );
         }
+        *region = updated;
         Ok(())
     }
 
@@ -1013,10 +1040,10 @@ impl Assay {
                     .any(|segment| segment.region_type.is_target())
             })
             .ok_or_else(|| anyhow!("No target-bearing Read found for modality: {:?}", modality))?;
-        // The assay type is not known yet, so `min_len` must not reject records
-        // here before we can tell whether short records are expected.
+        // Sample raw record lengths without min_len filtering so a stale min_len
+        // cannot discard the entire file before assay type is detected.
         let mut reader = read
-            .try_open_discarding_short(true)?
+            .try_open()?
             .ok_or_else(|| anyhow!("Failed to open FASTQ file for modality: {:?}", modality))?;
 
         let mut total_length = 0usize;
@@ -1025,7 +1052,7 @@ impl Assay {
 
         // Read up to SAMPLE_SIZE records
         while read_count < SAMPLE_SIZE {
-            match reader.read_record(&mut record) {
+            match reader.read_record_unchecked(&mut record) {
                 Ok(0) => break, // EOF
                 Ok(_) => {
                     total_length += record.sequence().len();
