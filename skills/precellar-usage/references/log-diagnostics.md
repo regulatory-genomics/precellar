@@ -37,8 +37,7 @@ Every stage shares the same denominator (`input_count`, in `reads` for single-en
     {"stage": "passed_fastq",       "count":  98500, "frac_of_input": 0.985, "frac_of_prev": 0.985},
     {"stage": "valid_barcode",      "count":  91000, "frac_of_input": 0.910, "frac_of_prev": 0.924},
     {"stage": "mapped",             "count":  86000, "frac_of_input": 0.860, "frac_of_prev": 0.945},
-    {"stage": "confidently_mapped", "count":  79000, "frac_of_input": 0.790, "frac_of_prev": 0.919},
-    {"stage": "transcriptomic",     "count":  68000, "frac_of_input": 0.680, "frac_of_prev": 0.861},
+    {"stage": "transcriptomic",     "count":  68000, "frac_of_input": 0.680, "frac_of_prev": 0.791},
     {"stage": "unique_umi",         "count":  39000, "frac_of_input": 0.390, "frac_of_prev": 0.574}
   ]
 }

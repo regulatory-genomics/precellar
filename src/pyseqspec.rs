@@ -267,8 +267,8 @@ impl Assay {
     /// min_len : int, optional
     ///     Minimum read length in bp (default: 100).
     /// primer_id : str | None, optional
-    ///     Direct child region_id where sequencing begins. If omitted, the
-    ///     first sequencing-primer region (or first child region) is used.
+    ///     Direct child sequencing-primer region_id where sequencing begins. If
+    ///     omitted, the first sequencing-primer region before the target is used.
     /// read_id : str | None, optional
     ///     Read identifier (default: ``"{modality}-R1"``).
     #[pyo3(
