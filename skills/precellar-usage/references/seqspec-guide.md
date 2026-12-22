@@ -231,8 +231,8 @@ These regions provide structural context. For long reads, `fixed` sequence types
 | `s7` | Nextera S7 adapter. |
 | `me1` | Mosaic End 1. |
 | `me2` | Mosaic End 2. |
-| `index5` | i5 index. |
-| `index7` | i7 index. |
+| `index5` | i5 index (structural placeholder only; ignored during barcode extraction). |
+| `index7` | i7 index (structural placeholder only; ignored during barcode extraction). |
 | `poly_a` | Poly-A tail. |
 | `poly_t` | Poly-T region. |
 | `poly_g` | Poly-G region. |
@@ -241,6 +241,8 @@ These regions provide structural context. For long reads, `fixed` sequence types
 | `hic` | Hi-C specific region. |
 | `fastq` | FASTQ format region. |
 | `fastq_link` | Link to FASTQ data. |
+
+> **Multiplexed / Un-demultiplexed Libraries**: `precellar` does not demultiplex samples by `index5`/`index7`. For pooled plate or combinatorial libraries (e.g., Smart-seq2 wells, sci-RNA-seq, sample-indexed pools) where an index read (`I1`/`I2`) identifies cells or samples, declare that region as `region_type: barcode` so `precellar` extracts it (alone or concatenated with other `barcode` regions) into cell IDs.
 
 ### Modality Types (top-level only)
 

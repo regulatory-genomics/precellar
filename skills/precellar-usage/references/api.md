@@ -110,6 +110,8 @@ For `GeneQuantificationSink`: `gtf` and `transcriptome_index` are mutually exclu
 | `.align_with` | `(aligner, *, num_threads=8, chunk_size=10000000, mito_dna=["chrM", "M"], temp_dir=None)` → `AlignmentJob` |
 | `AlignmentJob.run_sink` | `(sink)` → `dict` (QC report) |
 
+**Multi-sample vs. multi-lane**: Pass a list/glob to `update_read(..., fastq=[...])` or `FastqPipeline([assay_lane1, assay_lane2])` only to merge multiple lanes of the **same** sample. For **distinct biological samples** sharing a barcode whitelist, instantiate the aligner once (to avoid reloading the genome index) and run a separate `FastqPipeline(assay_i)` per sample to prevent barcode collisions.
+
 ## Utilities (`precellar.utils`)
 
 - `inspect_fastq(in_fq, *, max_reads=2000, mode='auto', end_window=250, consensus_threshold=0.8, kmer_size=12, input_compression=None)` — samples up to `max_reads` records and returns length statistics plus mode-specific structural clues (`consensus`/`fixed_runs`/`adapter_hits` for short-read; 5'/3' `adapter_hits`/`enriched_kmers`/`poly_tail` for long-read). `mode='auto'` uses the 500 bp average-length threshold.
