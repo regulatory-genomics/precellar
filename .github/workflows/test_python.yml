@@ -9,12 +9,6 @@ jobs:
     - name: Checkout code
       uses: nschloe/action-cached-lfs-checkout@v1
       
-    - name: Set up GCC
-      uses: egor-tensin/setup-gcc@v1
-      with:
-        version: 10
-        platform: x64
-      
     - name: Install system dependencies
       run: |
         sudo apt-get update
@@ -22,10 +16,10 @@ jobs:
           build-essential \
           cmake \
           g++ \
+          libclang-dev \
           libz-dev \
           libbz2-dev \
           liblzma-dev \
-          libstdc++-10-dev \
           ninja-build
 
     - uses: actions/setup-python@v6

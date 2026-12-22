@@ -547,7 +547,12 @@ mod tests {
         let mut reads = Vec::new();
         for i in 0..20 {
             let prefix = format!("ACGT{}", if i % 2 == 0 { "GCTA" } else { "TGAC" });
-            let seq = format!("{}CGATCGATCGATTTTT{}", prefix, "GCTAGCTA");
+            let suffix = format!(
+                "{}{}",
+                if i % 2 == 0 { "AACC" } else { "TTGG" },
+                if i % 3 == 0 { "GCTA" } else { "CAGT" }
+            );
+            let seq = format!("{}CGATCGATCGAT{}", prefix, suffix);
             reads.push(seq.into_bytes());
         }
         let slices: Vec<&[u8]> = reads.iter().map(|r| r.as_slice()).collect();
