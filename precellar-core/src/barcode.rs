@@ -76,6 +76,21 @@ impl BarcodeAnalyzer {
     }
 
     pub fn new(assay: &Assay, modality: Modality) -> Self {
+        Self::new_with_options(assay, modality, true, None)
+    }
+
+    /// Build a [`BarcodeAnalyzer`] with optional barcode counting and record limit.
+    ///
+    /// When `count_barcodes` is false (e.g. barcode correction disabled), full-file
+    /// FASTQ scanning is skipped while explicit whitelists and `rc_regions` are still
+    /// loaded. When `max_reads` is `Some(limit)`, at most `limit` records per read
+    /// are scanned for the census.
+    pub(crate) fn new_with_options(
+        assay: &Assay,
+        modality: Modality,
+        count_barcodes: bool,
+        max_reads: Option<usize>,
+    ) -> Self {
         // Determine if the assay contains UMI segments for the given modality
         let contains_umi = assay
             .get_segments_by_modality(modality)
@@ -102,26 +117,35 @@ impl BarcodeAnalyzer {
             })
             .collect();
 
-        // Keep reads that contain barcoded regions
-        let barcoded_regions = assay
-            .get_segments_by_modality(modality)
-            .filter(|(_, info)| info.iter().any(|x| x.is_barcode()));
+        if count_barcodes {
+            // Keep reads that contain barcoded regions
+            let barcoded_regions = assay
+                .get_segments_by_modality(modality)
+                .filter(|(_, info)| info.iter().any(|x| x.is_barcode()));
 
-        barcoded_regions.for_each(|(read, segment_info)| {
-            count_read_barcodes(read, &segment_info, &rc_regions, &mut wl_builders).unwrap_or_else(
-                |e| panic!("Failed to count barcodes in read '{}': {e:#}", read.read_id),
-            );
-        });
+            barcoded_regions.for_each(|(read, segment_info)| {
+                count_read_barcodes(read, &segment_info, &rc_regions, &mut wl_builders, max_reads)
+                    .unwrap_or_else(|e| {
+                        panic!("Failed to count barcodes in read '{}': {e:#}", read.read_id)
+                    });
+            });
+        }
 
         let whitelists: IndexMap<_, _> = wl_builders
             .into_iter()
             .map(|(k, v)| (k, v.finish()))
             .collect();
-        let num_reads = whitelists.values().next().unwrap().total_count;
-        assert!(
-            whitelists.values().map(|x| x.total_count).all_equal(),
-            "All whitelists should have the same total read count"
-        );
+        let num_reads = whitelists
+            .values()
+            .next()
+            .map(|w| w.total_count)
+            .unwrap_or(0);
+        if count_barcodes {
+            assert!(
+                whitelists.values().map(|x| x.total_count).all_equal(),
+                "All whitelists should have the same total read count"
+            );
+        }
 
         Self {
             whitelists,
@@ -130,6 +154,16 @@ impl BarcodeAnalyzer {
             contains_umi,
             barcode_correct_options: None,
         }
+    }
+
+    /// Check whether `seq` is an exact match in an explicit onlist whitelist
+    /// for `region_id`. Returns `None` if `region_id` has no explicit onlist.
+    pub(crate) fn contains_exact(&self, region_id: &str, seq: &[u8]) -> Option<bool> {
+        let wl = self.whitelists.get(region_id)?;
+        if !wl.has_explicit_onlist {
+            return None;
+        }
+        Some(wl.barcode_counts.contains_key(seq))
     }
 
     pub fn num_reads(&self) -> usize {
@@ -182,7 +216,11 @@ fn count_read_barcodes(
     segment_info: &SegmentInfo,
     rc_regions: &HashSet<String>,
     builders: &mut BarcodeBuilders,
+    max_reads: Option<usize>,
 ) -> Result<()> {
+    if max_reads == Some(0) {
+        return Ok(());
+    }
     let is_reverse = read.is_reverse();
     let count = |record: &noodles_fastq::Record, builders: &mut BarcodeBuilders| {
         if let Ok(segments) = segment_info.split(record) {
@@ -202,7 +240,8 @@ fn count_read_barcodes(
 
     let workers = crate::threads::current_num_threads();
     if let Some(files) = read.files.as_deref().filter(|files| {
-        workers > 1
+        max_reads.is_none()
+            && workers > 1
             && files.len() > 1
             && files.iter().all(|file| {
                 file.urltype == UrlType::Local && file.filetype == "fastq" && !file.is_seqarc()
@@ -230,7 +269,8 @@ fn count_read_barcodes(
                             Box::new(BufReader::new(lane.open()?)),
                             read.min_len,
                             read.max_len,
-                        );
+                        )
+                        .with_read_id(read.read_id.clone());
                         while reader.read_record(&mut record)? != 0 {
                             count(&record, &mut partial);
                         }
@@ -256,8 +296,15 @@ fn count_read_barcodes(
                 )
                 .unwrap(),
             );
+        let mut seen = 0usize;
         for record in reader.records().progress_with(spinner) {
             count(&record?, builders);
+            seen += 1;
+            if let Some(limit) = max_reads {
+                if seen >= limit {
+                    break;
+                }
+            }
         }
     }
     Ok(())
@@ -442,6 +489,7 @@ pub(crate) struct Whitelist {
     barcode_counts: OligoFrequncy,
     mismatch_count: usize,
     pub(crate) total_count: usize,
+    pub(crate) has_explicit_onlist: bool,
 }
 
 impl Whitelist {
@@ -563,11 +611,15 @@ impl WhitelistBuilder {
     /// If a whitelist was provided or cell_calling is false, the provided whitelist will be used.
     /// Otherwise, cell calling will be performed to predict the whitelist.
     pub(crate) fn finish(mut self) -> Whitelist {
-        if self.whitelist_exists || !self.call_cell_enabled {
+        if self.whitelist_exists
+            || !self.call_cell_enabled
+            || !self.barcode_counts.values().any(|&c| c > 0)
+        {
             Whitelist {
                 barcode_counts: self.barcode_counts,
                 mismatch_count: self.mismatch_count,
                 total_count: self.total_count,
+                has_explicit_onlist: self.whitelist_exists && self.call_cell_enabled,
             }
         } else {
             let threshold = compute_cell_filter_threshold(self.barcode_counts.iter().map(|x| *x.1));
@@ -588,6 +640,7 @@ impl WhitelistBuilder {
                 barcode_counts,
                 mismatch_count: self.mismatch_count,
                 total_count: self.total_count,
+                has_explicit_onlist: false,
             }
         }
     }
@@ -854,7 +907,7 @@ mod tests {
                 builders[id].add(seq);
             }
             crate::threads::with_threads(workers, || {
-                count_read_barcodes(&read, &segment_info, &rc_regions, &mut builders)
+                count_read_barcodes(&read, &segment_info, &rc_regions, &mut builders, None)
             })??;
             Ok(builders)
         };

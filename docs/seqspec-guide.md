@@ -195,7 +195,7 @@ Each modality should have exactly one target region. For long reads, the target 
 
 | YAML value | Description |
 |------------|-------------|
-| `barcode` | Cell barcode, sample barcode, or combinatorial index. The only type recognized by `is_barcode()`. Must have `sequence_type: onlist` and an `onlist` configuration with a whitelist to enable barcode correction (short reads) or whitelist matching (long reads). |
+| `barcode` | Cell barcode, sample barcode, or combinatorial index. The only type recognized by `is_barcode()`. Use `sequence_type: onlist` with an `onlist` whitelist for whitelist-based barcode correction (required for long reads). For whitelist-free short-read chemistries (e.g., Drop-seq, CEL-Seq2), use `sequence_type: random` with `onlist: null` (accepts all non-N barcodes without correction) or `sequence_type: onlist` with `onlist: null` (triggers data-driven OrdMag cell-barcode prediction). |
 
 ### UMI Region
 
@@ -340,7 +340,7 @@ Each entry in `sequence_spec` describes one sequencing read (one FASTQ file).
 | `name` | optional | Human-readable name. |
 | `modality` | yes | Which modality this read belongs to (`rna`, `atac`, etc.). |
 | `primer_id` | yes | `region_id` of the sequencing primer region in `library_spec` where this read starts. Must be a direct child of the modality region and must have a sequencing primer `region_type`. |
-| `min_len` | yes | Minimum read length in bp. Records shorter than this are discarded. |
+| `min_len` | yes | Minimum read length in bp, compared against the sequence length after `max_len` truncation. Short-read assays abort on shorter records; long-read assays discard shorter records and log the total count at end of input. |
 | `max_len` | yes | Maximum read length in bp. For long reads, use `2147483647` (`i32::MAX`, meaning no upper limit). |
 | `strand` | yes | Orientation of the read relative to the library structure. See below. |
 | `files` | optional | List of FASTQ file entries. Can be left empty and set later via the Python API (`assay.update_read(read_id, fastq=...)`). |

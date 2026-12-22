@@ -42,7 +42,7 @@ impl Serialize for LibSpec {
 impl<'de> Deserialize<'de> for LibSpec {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let regions = Vec::<Region>::deserialize(deserializer)?;
-        Ok(LibSpec::new(regions).unwrap())
+        LibSpec::new(regions).map_err(serde::de::Error::custom)
     }
 }
 
@@ -469,6 +469,54 @@ pub struct Onlist {
 }
 
 impl Onlist {
+    /// Build an [`Onlist`] entry from a local path or remote URL.
+    pub fn from_location(path_or_url: &str, rc: bool) -> Self {
+        let (urltype, location) = if path_or_url.starts_with("https://") {
+            (UrlType::Https, Some(Location::Remote))
+        } else if path_or_url.starts_with("http://") {
+            (UrlType::Http, Some(Location::Remote))
+        } else if path_or_url.starts_with("ftp://") {
+            (UrlType::Ftp, Some(Location::Remote))
+        } else {
+            (UrlType::Local, Some(Location::Local))
+        };
+
+        let filename = if urltype == UrlType::Local {
+            Path::new(path_or_url)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(path_or_url)
+                .to_string()
+        } else {
+            path_or_url
+                .rsplit('/')
+                .next()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(path_or_url)
+                .to_string()
+        };
+
+        let filesize = if urltype == UrlType::Local {
+            std::fs::metadata(path_or_url)
+                .map(|m| m.len())
+                .unwrap_or(0)
+        } else {
+            0
+        };
+
+        Self {
+            file_id: filename.clone(),
+            filename,
+            filetype: "txt".to_string(),
+            filesize,
+            url: path_or_url.to_string(),
+            urltype,
+            location,
+            md5: String::new(),
+            rc,
+        }
+    }
+
     pub fn read(&self) -> Result<IndexSet<Vec<u8>>> {
         let file_path = if self.urltype == UrlType::Local {
             PathBuf::from(&self.url)

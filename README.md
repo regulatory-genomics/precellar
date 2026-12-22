@@ -35,6 +35,41 @@ pip install precellar
 pip install 'git+https://github.com/regulatory-genomics/precellar.git'
 ```
 
+## AI Agent Skill
+
+`precellar` provides a dedicated AI agent skill ([`skills/precellar-usage`](https://github.com/regulatory-genomics/precellar/tree/main/skills/precellar-usage)) that helps coding agents configure and run `precellar` workflows end-to-end:
+
+- **Identify library structure**: infer short-read or long-read library layouts from a description, diagram image, or a small FASTQ sample (`precellar.utils.inspect_fastq`).
+- **Author & validate `seqspec` files**: start from built-in templates (`precellar.Assay.from_template`, `update_region`, `add_illumina_reads` / `add_long_reads`), check structural constraints (`assay.validate()`), and preview read slicing and barcode hit rates without running alignment (`FastqPipeline.preview()`).
+- **Generate preprocessing scripts**: write runnable Python scripts with small-sample trial runs (`FastqPipeline.with_max_reads()`).
+- **Diagnose QC reports**: inspect `qc.json` and flag likely configuration or data issues (misformed read structure, low valid barcode fraction, flipped `chemistry_strandedness`, etc.).
+
+### Install the skill
+
+We recommend installing the skill **per analysis project** (e.g., into `.agents/skills/` or `.claude/skills/` inside your project directory) rather than globally, so it stays scoped to projects using `precellar`.
+
+Using the `skills` CLI:
+
+```bash
+npx skills add regulatory-genomics/precellar
+```
+
+Or without Node.js, fetch only the skill directory into your project:
+
+```bash
+git clone --depth 1 --filter=blob:none --sparse https://github.com/regulatory-genomics/precellar.git /tmp/precellar-skill
+git -C /tmp/precellar-skill sparse-checkout set skills/precellar-usage
+mkdir -p .agents/skills
+cp -r /tmp/precellar-skill/skills/precellar-usage .agents/skills/
+rm -rf /tmp/precellar-skill
+```
+
+### Usage
+
+Once installed in your project, invoke the skill in your AI agent prompt, for example:
+
+> Use the `precellar-usage` skill to inspect my FASTQ files, generate and validate a `seqspec` YAML, run a 20,000-read trial preprocessing script, and summarize any QC anomalies.
+
 ## Examples
 
 Alignment uses the chainable `FastqPipeline -> AlignmentJob -> terminal output`
