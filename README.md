@@ -66,9 +66,40 @@ rm -rf /tmp/precellar-skill
 
 ### Usage
 
-Once installed in your project, invoke the skill in your AI agent prompt, for example:
+Once installed in your project, invoke the skill in your AI agent prompt. Choose the pattern that matches your workflow:
 
-> Use the `precellar-usage` skill to inspect my FASTQ files, generate and validate a `seqspec` YAML, run a 20,000-read trial preprocessing script, and summarize any QC anomalies.
+**1. Standard or published protocol** (templates in [`skills/precellar-usage/templates/`](skills/precellar-usage/templates/) or well-known chemistries such as Drop-seq / CEL-Seq2 / inDrops):
+
+```text
+Use the `precellar-usage` skill to configure and run a 20,000-read trial for my 10x 3' v3 scRNA-seq data:
+- FASTQs: /path/to/R1.fastq.gz, /path/to/R2.fastq.gz
+- Reference: /path/to/STAR_index
+- Output dir: ./out (generate assay.yaml, run.py, matrix.h5ad, and qc.json)
+```
+
+**2. Custom or newly developed protocol** (describe the 5'→3' layout, attach a library diagram image, or paste the protocol's Methods text):
+
+```text
+Use the `precellar-usage` skill to build a custom seqspec and preprocessing script for my new scRNA-seq protocol:
+- Library layout (5'->3'): P5 - TruSeqR1 - BC1(8) - linker(ACGT...) - BC2(8) - UMI(10) - polyT - cDNA - TruSeqR2 - P7
+  (or attach a library diagram image / paste the Methods section)
+- Modality: RNA (chemistry_strandedness: forward / reverse / unstranded, or "unsure")
+- Whitelist: /path/to/bc1.txt, /path/to/bc2.txt (or "no whitelist")
+- FASTQs: /path/to/R1.fastq.gz, /path/to/R2.fastq.gz
+- Reference: /path/to/STAR_index
+- Output dir: ./out
+Inspect the FASTQs to verify offsets and fixed sequences, validate and preview the seqspec, then run a 20,000-read trial and summarize QC.
+```
+
+> [!TIP]
+> **Missing or uncertain details are fine.** If you are unsure about read lengths, linker offsets, Illumina I2 strand orientation, or RNA strandedness, just say so — the skill verifies them automatically via `inspect_fastq`, `FastqPipeline.preview()`, and the 20,000-read trial QC.
+> For RNA assays, `chemistry_strandedness` specifies the strand orientation of the sequenced read relative to the original mRNA (`forward`, `reverse` for most 10x 3' kits, or `unstranded` for e.g. Smart-seq2; see [seqspec Guide](docs/seqspec-guide.md#chemistry_strandedness)). If set incorrectly, `frac_antisense` in the trial QC flags it immediately.
+
+**3. Diagnose a failing run or anomalous QC report**:
+
+```text
+Use the `precellar-usage` skill to diagnose why my run has low valid barcodes or high antisense reads using ./out/assay.yaml, ./out/run.py, and ./out/qc.json, fix the root cause, and re-run a 20,000-read trial.
+```
 
 ## Quickstart
 
