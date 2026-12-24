@@ -1,6 +1,6 @@
-# Built-in Templates & Standard Sequences
+# seqspec Templates & Standard Sequences
 
-Load any template directly via `precellar.Assay.from_template("<name>")` (or list them via `precellar.list_templates()`). Pick the closest chemistry, then adjust barcode/UMI lengths, whitelist paths (`assay.update_region(...)`), and reads (`assay.add_illumina_reads(...)` / `assay.add_long_reads(...)` + `assay.update_read(...)`).
+Templates live in `templates/<name>.yaml` inside this skill directory. Load any template directly with `precellar.Assay("<skill_dir>/templates/<name>.yaml")` (or pass a raw GitHub URL). Pick the closest chemistry, then adjust barcode/UMI lengths, whitelist paths (`assay.update_region(...)`), and reads (`assay.add_illumina_reads(...)` / `assay.add_long_reads(...)` + `assay.update_read(...)`).
 
 ## Short-Read · Single-Modal
 
@@ -18,7 +18,7 @@ Load any template directly via `precellar.Assay.from_template("<name>")` (or lis
 | `dscATAC` | atac | — | P5-R1_primer-BC1(7)-phase(0-4)-L1-BC2(7)-L2-BC3(7)-s5-ME1-gDNA-ME2-s7-i7-P7 | SureCell / dscATAC |
 | `scifi_atac` | atac | — | P5-gem_bc(16)-custom_R1-tn5_A(5)-ME1-gDNA-ME2-tn5_B(5)-custom_R2-i7-P7 | scifi-ATAC |
 | `mars_seq` | rna | — (set) | P5-TruSeqR1-plate_bc(4)-cDNA-polyA-UMI(8)-BC(7)-TruSeqR2-P7 | MARS-seq |
-| `smartseq2` | rna | — | P5-i5(10)-s5-ME1-cDNA-ME2-s7-i7(8)-pseudo_bc(4-10)-P7 | Smart-seq2 (no UMI) |
+| `smartseq2` | rna | unstranded | P5-i5(10)-s5-ME1-cDNA-ME2-s7-i7(8)-pseudo_bc(4-10)-P7 | Smart-seq2 (no UMI) |
 | `sci_rna_seq3` | rna | — (set) | P5-i5-i5_primer-hairpin_bc(9-10)-linker(6)-UMI(8)-rt_bc(10)-polyT-cDNA-ME-s7-i7 | sci-RNA-seq3 |
 | `stereo_seq_cid25_umi10` | spatial | — | Spatial CID(25)-UMI(10)-cDNA | Stereo-seq spatial |
 

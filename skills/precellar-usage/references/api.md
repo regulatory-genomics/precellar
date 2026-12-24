@@ -8,7 +8,7 @@ All signatures below match the Rust `#[pyo3(...)]` definitions in `precellar`.
 import json
 import precellar
 
-assay = precellar.Assay.from_template("10x_rna_v3")
+assay = precellar.Assay("<skill_dir>/templates/10x_rna_v3.yaml")
 assay.update_region("rna-cell_barcode", onlist="/path/to/whitelist.txt.gz")
 assay.add_illumina_reads("rna", length=150)
 assay.update_read("rna-R1", fastq="/path/to/R1.fastq.gz")
@@ -50,17 +50,14 @@ with open("qc.json", "w") as fh:
 | `Star("/invalid/dir")` | Rust panic | Verify index files (`SA`, `chrName.txt`) exist before calling |
 | `Minimap2("idx.mmi")` with `build_if_missing=True` and no `fasta=` | `ValueError` | Pass `fasta=` or an existing `.mmi` index |
 
-## Templates & `precellar.Assay`
+## Loading & Editing `precellar.Assay`
 
 ```python
-precellar.list_templates()             # -> list[str] of built-in template names
-assay = precellar.Assay.from_template("10x_rna_v3")
-assay = precellar.Assay("assay.yaml")  # local path or URL
+assay = precellar.Assay("<skill_dir>/templates/10x_rna_v3.yaml")  # local YAML or URL
 ```
 
 | Method | Signature | Notes |
 | --- | --- | --- |
-| `from_template` | `(name)` (classmethod) | Load built-in template (with or without `.yaml`). |
 | `validate` | `(*, check_files=False)` | Returns `{"errors": [...], "warnings": [...]}` without opening FASTQs. |
 | `update_region` | `(region_id, *, min_len=None, max_len=None, sequence=None, sequence_type=None, name=None, onlist=None, reverse_complement=None)` | Updates region metadata/whitelist. Setting `onlist=` auto-populates required `Onlist` fields; passing `onlist=None` leaves any existing `onlist` unchanged (author custom YAML when creating a whitelist-free assay such as Drop-seq or CEL-Seq2). Setting `sequence=` on a `fixed` region syncs `min_len`/`max_len` unless given. |
 | `add_illumina_reads` | `(modality, *, length=150, forward_strand_workflow=False)` | Removes prior reads for `modality`, adds `{modality}-R1/R2/I1/I2`. Use `forward_strand_workflow=True` for forward-strand I2 sequencers (e.g. NovaSeq X, NextSeq 1000/2000). Unattached index reads (e.g. `rna-I1`) are safely ignored when not needed. |
@@ -92,7 +89,7 @@ Common `Minimap2` presets: `splice:hq` (long-read RNA), `map-ont` / `map-hifi` (
 | `NullSink` | `()` | None (QC only) |
 | `BamSink` | `(output)` | BAM file |
 | `FragmentsSink` | `(output, *, shift_left=4, shift_right=-5, compute_snv=False, compression=None, compression_level=None)` | Deduplicated fragments TSV |
-| `GeneQuantificationSink` | `(output, *, strandedness=None, transcriptome_index=None, gtf=None, micro_intron_length=None, junction_tolerance=None)` | `.h5ad` gene count matrix |
+| `GeneQuantificationSink` | `(output, *, strandedness=None, transcriptome_index=None, gtf=None, micro_intron_length=None, junction_tolerance=None, min_intron_overlap=None, layout=None)` | `.h5ad` gene count matrix |
 
 For `GeneQuantificationSink`: `gtf` and `transcriptome_index` are mutually exclusive. Omit both when using STAR (which embeds annotation in its index). For long-read RNA, set `junction_tolerance=4` (PacBio) or `6` (ONT).
 
@@ -106,7 +103,6 @@ For `GeneQuantificationSink`: `gtf` and `transcriptome_index` are mutually exclu
 | `.with_max_reads` | `(max_reads)` — cap records processed (great for trial runs) |
 | `.preview` | `(*, max_reads=2000, num_examples=10, correct_barcode=True, num_threads=4)` → `dict` (alignment-free slicing, barcode hit rate, QC, and sample slices) |
 | `.with_middleware` | `(middleware)` — `precellar.middleware.tfseq.FloatingBarcodeStage` |
-| `.with_read_name_barcode` | `(pattern, *, read_id=None, barcode_order=None)` |
 | `.align_with` | `(aligner, *, num_threads=8, chunk_size=10000000, mito_dna=["chrM", "M"], temp_dir=None)` → `AlignmentJob` |
 | `AlignmentJob.run_sink` | `(sink)` → `dict` (QC report) |
 

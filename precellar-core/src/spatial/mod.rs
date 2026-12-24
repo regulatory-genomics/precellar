@@ -178,7 +178,7 @@ mod tests {
     #[test]
     fn spatial_assay_rejects_other_chemistries() -> Result<()> {
         let mut assay =
-            seqspec::Assay::from_path("../seqspec_templates/stereo_seq_cid25_umi10.yaml")?;
+            seqspec::Assay::from_path("../skills/precellar-usage/templates/stereo_seq_cid25_umi10.yaml")?;
         validate_assay(&assay)?;
         assay.sequence_spec.get_mut("R1").unwrap().max_len = 50;
         assert!(validate_assay(&assay).is_err());

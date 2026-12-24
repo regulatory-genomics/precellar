@@ -5,20 +5,6 @@ use seqspec::{
     seqarc_selection_for_streams, File, Modality, Read, Region, SeqArcReader, SequenceKit,
     SequenceProtocol, SequenceType,
 };
-
-include!(concat!(env!("OUT_DIR"), "/seqspec_templates.rs"));
-
-/// List built-in seqspec template names bundled with precellar.
-///
-/// Returns
-/// -------
-/// list[str]
-///     Sorted template names accepted by ``Assay.from_template()``.
-#[pyfunction]
-#[pyo3(text_signature = "()")]
-pub fn list_templates() -> Vec<&'static str> {
-    SEQSPEC_TEMPLATES.iter().map(|(name, _)| *name).collect()
-}
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -81,35 +67,6 @@ impl Assay {
             seqspec::Assay::from_path(path)?
         };
         Ok(Assay(assay))
-    }
-
-    /// Load an Assay from a built-in seqspec template by name.
-    ///
-    /// Parameters
-    /// ----------
-    /// name : str
-    ///     Template name (with or without ``.yaml`` suffix), as returned by
-    ///     ``precellar.list_templates()``.
-    ///
-    /// Returns
-    /// -------
-    /// Assay
-    #[classmethod]
-    #[pyo3(signature = (name), text_signature = "(cls, name)")]
-    pub fn from_template(_cls: &Bound<'_, pyo3::types::PyType>, name: &str) -> Result<Self> {
-        let key = name.strip_suffix(".yaml").unwrap_or(name);
-        let (_, yaml) = SEQSPEC_TEMPLATES
-            .iter()
-            .find(|(n, _)| *n == key)
-            .ok_or_else(|| {
-                let names: Vec<&str> = SEQSPEC_TEMPLATES.iter().map(|(n, _)| *n).collect();
-                anyhow::anyhow!(
-                    "Unknown seqspec template '{}'. Available templates: {}",
-                    name,
-                    names.join(", ")
-                )
-            })?;
-        Ok(Assay(seqspec::Assay::from_yaml_str(yaml)?))
     }
 
     /// The assay_id of the Assay object.
