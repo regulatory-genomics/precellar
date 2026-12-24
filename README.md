@@ -40,7 +40,7 @@ pip install 'git+https://github.com/regulatory-genomics/precellar.git'
 `precellar` provides a dedicated AI agent skill ([`skills/precellar-usage`](https://github.com/regulatory-genomics/precellar/tree/main/skills/precellar-usage)) that helps coding agents configure and run `precellar` workflows end-to-end:
 
 - **Identify library structure**: infer short-read or long-read library layouts from a description, diagram image, or a small FASTQ sample (`precellar.utils.inspect_fastq`).
-- **Author & validate `seqspec` files**: start from built-in templates (`precellar.Assay.from_template`, `update_region`, `add_illumina_reads` / `add_long_reads`), check structural constraints (`assay.validate()`), and preview read slicing and barcode hit rates without running alignment (`FastqPipeline.preview()`).
+- **Author & validate `seqspec` files**: start from the templates shipped in [`skills/precellar-usage/templates/`](https://github.com/regulatory-genomics/precellar/tree/main/skills/precellar-usage/templates) (`update_region`, `add_illumina_reads` / `add_long_reads`), check structural constraints (`assay.validate()`), and preview read slicing and barcode hit rates without running alignment (`FastqPipeline.preview()`).
 - **Generate preprocessing scripts**: write runnable Python scripts with small-sample trial runs (`FastqPipeline.with_max_reads()`).
 - **Diagnose QC reports**: inspect `qc.json` and flag likely configuration or data issues (misformed read structure, low valid barcode fraction, flipped `chemistry_strandedness`, etc.).
 
@@ -70,96 +70,41 @@ Once installed in your project, invoke the skill in your AI agent prompt, for ex
 
 > Use the `precellar-usage` skill to inspect my FASTQ files, generate and validate a `seqspec` YAML, run a 20,000-read trial preprocessing script, and summarize any QC anomalies.
 
-## Examples
+## Quickstart
 
-Alignment uses the chainable `FastqPipeline -> AlignmentJob -> terminal output`
-API. See [Alignment Pipeline API](docs/alignment_pipeline.md) for complete
-configuration, middleware, output, QC, and migration documentation.
-
-Each example dataset below contains approximately 2.5 million fastq records.
+Alignment uses the chainable `FastqPipeline -> AlignmentJob -> Sink` API. See
+[Alignment Pipeline API](docs/alignment_pipeline.md) for full configuration,
+aligners, sinks, middleware, QC reports, and long-read/multi-sample recipes.
+Additional protocol-specific examples (sci-RNA-seq3, MARS-seq, DNBelab C4,
+dscATAC, scifi-ATAC, 10x Multiome, SHARE-seq, SNARE-seq, Droplet Paired-Tag)
+and `seqspec` templates live in
+[`skills/precellar-usage/references/examples.md`](skills/precellar-usage/references/examples.md)
+and [`skills/precellar-usage/templates/`](skills/precellar-usage/templates/).
 
 > [!NOTE]
-> You need to **change the paths to the reference genome** in the examples below.
-> The reference genome should be downloaded and indexed before running the examples.
-> STAR genome index for human and mouse can be downloaded from [here](https://www.10xgenomics.com/support/software/cell-ranger/downloads#reference-downloads).
-> BWA-MEM2, MiniBWA, and Minimap2 indexes can be built by their aligner constructors when `fasta` is provided.
+> Replace the reference genome index paths below with your local paths.
+> STAR indexes for human and mouse can be downloaded from
+> [10x Genomics](https://www.10xgenomics.com/support/software/cell-ranger/downloads#reference-downloads).
+> `BwaMem2`, `MiniBwa`, and `Minimap2` can build persistent indexes automatically when `fasta=` is provided.
 
-### Gene Expression
-
-`GeneQuantificationSink` normally reads transcript annotation from the
-configured STAR aligner. To quantify RNA alignments produced by another
-aligner, such as long-read Minimap2, provide a STAR index containing
-`geneInfo.tab`, `transcriptInfo.tab`, `exonInfo.tab`, `chrNameLength.txt`
-and `chrStart.txt` explicitly:
-
-Build the aligner and STAR indexes from the same reference FASTA, and ensure the
-GTF uses matching chromosome names. Reference names and lengths are validated
-before reads are processed, so mismatches such as `chr1` versus `1` fail
-immediately instead of inflating intergenic reads.
-
-```python
-rna_qc = (
-    precellar.FastqPipeline(assay, modality="rna")
-    .align_with(
-        precellar.aligners.Minimap2(
-            "GRCh38.splice_hq.mmi",
-            preset="splice:hq",
-            build_if_missing=False,
-        )
-    )
-    .run_sink(
-        precellar.sinks.GeneQuantificationSink(
-            "gene_matrix.h5ad",
-            strandedness="reverse",
-            transcriptome_index="GRCh38_STAR_index",
-        )
-    )
-)
-```
-
-<details>
-<summary>10x scRNA-seq v3</summary>
+### 10x scRNA-seq v3
 
 ```python
 import precellar
 
-assay = precellar.Assay('https://raw.githubusercontent.com/regulatory-genomics/precellar/refs/heads/main/seqspec_templates/10x_rna_v3.yaml')
+assay = precellar.Assay(
+    "https://raw.githubusercontent.com/regulatory-genomics/precellar/refs/heads/main/skills/precellar-usage/templates/10x_rna_v3.yaml"
+)
 
 data = precellar.examples.txg_rna_v3()
-assay.add_illumina_reads('rna')
-assay.update_read('rna-R1', fastq=data['R1'])
-assay.update_read('rna-R2', fastq=data['R2'])
-
-rna_qc = (
-    precellar.FastqPipeline(assay)
-    .align_with(
-        precellar.aligners.Star("STAR_reference/refdata-gex-GRCm39-2024-A"),
-        num_threads=8,
-    )
-    .run_sink(precellar.sinks.GeneQuantificationSink("gene_matrix.h5ad"))
-)
-print(rna_qc)
-```
-
-</details>
-
-
-<details>
-<summary>sci-RNA-seq3</summary>
-
-```python
-import precellar
-
-assay = precellar.Assay('https://raw.githubusercontent.com/regulatory-genomics/precellar/refs/heads/main/seqspec_templates/sci_rna_seq3.yaml')
-
-data = precellar.examples.sci_rna_seq3()
-assay.update_read('R1', fastq=data['R1'])
-assay.update_read('R2', fastq=data['R2'])
+assay.add_illumina_reads("rna")
+assay.update_read("rna-R1", fastq=data["R1"])
+assay.update_read("rna-R2", fastq=data["R2"])
 
 rna_qc = (
     precellar.FastqPipeline(assay, modality="rna")
     .align_with(
-        precellar.aligners.Star("STAR_reference/refdata-gex-GRCm39-2024-A"),
+        precellar.aligners.Star("/path/to/STAR_index"),
         num_threads=8,
     )
     .run_sink(precellar.sinks.GeneQuantificationSink("gene_matrix.h5ad"))
@@ -167,329 +112,28 @@ rna_qc = (
 print(rna_qc)
 ```
 
-</details>
-
-
-<details>
-<summary>MARS-seq</summary>
+### 10x scATAC-seq
 
 ```python
 import precellar
 
-assay = precellar.Assay('https://raw.githubusercontent.com/regulatory-genomics/precellar/refs/heads/main/seqspec_templates/mars_seq.yaml')
-
-data = precellar.examples.mars_seq()
-assay.add_illumina_reads(modality='rna')
-assay.update_read('rna-R1', fastq=data['R1'])
-assay.update_read('rna-R2', fastq=data['R2'])
-
-rna_qc = (
-    precellar.FastqPipeline(assay, modality="rna")
-    .align_with(
-        precellar.aligners.Star("STAR_reference/refdata-gex-GRCm39-2024-A"),
-        num_threads=8,
-    )
-    .run_sink(precellar.sinks.GeneQuantificationSink("gene_matrix.h5ad"))
+assay = precellar.Assay(
+    "https://raw.githubusercontent.com/regulatory-genomics/precellar/refs/heads/main/skills/precellar-usage/templates/10x_atac.yaml"
 )
-print(rna_qc)
-```
-
-</details>
-
-<details>
-<summary>MGI DNBelab C4 scRNA-seq v1</summary>
-
-```python
-import precellar
-
-assay = precellar.Assay('https://raw.githubusercontent.com/regulatory-genomics/precellar/refs/heads/main/seqspec_templates/dnbelabc4_rna_v1_dark.yaml')
-
-data = precellar.examples.dnbelabc4_rna_v1()
-assay.update_read('R1', fastq=data['R1'])
-assay.update_read('R2', fastq=data['R2'])
-
-rna_qc = (
-    precellar.FastqPipeline(assay, modality="rna")
-    .align_with(
-        precellar.aligners.Star("STAR_reference/refdata-gex-GRCh38-2024-A"),
-        num_threads=8,
-    )
-    .run_sink(precellar.sinks.GeneQuantificationSink("gene_matrix.h5ad"))
-)
-print(rna_qc)
-```
-
-</details>
-
-### Chromatin accessibility and protein-DNA interactions
-
-<details>
-<summary>10x scATAC-seq</summary>
-
-```python
-import precellar
-
-assay = precellar.Assay('https://raw.githubusercontent.com/regulatory-genomics/precellar/refs/heads/main/seqspec_templates/10x_atac.yaml')
 
 data = precellar.examples.txg_atac()
-assay.add_illumina_reads('atac', forward_strand_workflow=True)
-assay.update_read('atac-I2', fastq=data['I2'])
-assay.update_read('atac-R1', fastq=data['R1'])
-assay.update_read('atac-R2', fastq=data['R2'])
-atac_qc = (
-    precellar.FastqPipeline(assay)
-    .align_with(
-        precellar.aligners.BwaMem2("/data/Public/BWA_MEM2_index/GRCh38"),
-        num_threads=8,
-    )
-    .run_sink(precellar.sinks.FragmentsSink("fragments.tsv.zst"))
-)
-print(atac_qc)
-```
-
-</details>
-
-<details>
-<summary>MGI DNBelab C4 scATAC-seq v1</summary>
-
-```python
-import precellar
-
-assay = precellar.Assay('https://raw.githubusercontent.com/regulatory-genomics/precellar/refs/heads/main/seqspec_templates/dnbelabc4_atac_v1.yaml')
-
-data = precellar.examples.dnbelabc4_atac_v1()
-assay.update_read('R1', fastq=data['R1'])
-assay.update_read('R2', fastq=data['R2'])
-
-qc = (
-    precellar.FastqPipeline(assay)
-    .align_with(
-        precellar.aligners.BwaMem2("/data/Public/BWA_MEM2_index/GRCh38"),
-        num_threads=8,
-    )
-    .run_sink(precellar.sinks.FragmentsSink("fragments.tsv.zst"))
-)
-print(qc)
-```
-
-</details>
-
-
-<details>
-<summary>dscATAC-seq</summary>
-
-```python
-import precellar
-
-assay = precellar.Assay('https://raw.githubusercontent.com/regulatory-genomics/precellar/refs/heads/main/seqspec_templates/dscATAC.yaml')
-
-data = precellar.examples.dsc_atac()
-assay.update_read('R1', fastq=data['R1'])
-assay.update_read('R2', fastq=data['R2'])
+assay.add_illumina_reads("atac", forward_strand_workflow=True)
+assay.update_read("atac-I2", fastq=data["I2"])
+assay.update_read("atac-R1", fastq=data["R1"])
+assay.update_read("atac-R2", fastq=data["R2"])
 
 atac_qc = (
     precellar.FastqPipeline(assay, modality="atac")
     .align_with(
-        precellar.aligners.BwaMem2("/data/Public/BWA_MEM2_index/GRCm39"),
+        precellar.aligners.BwaMem2("/path/to/BWA_MEM2_index"),
         num_threads=8,
     )
     .run_sink(precellar.sinks.FragmentsSink("fragments.tsv.zst"))
 )
 print(atac_qc)
 ```
-
-</details>
-
-
-<details>
-<summary>scifi-ATAC-seq</summary>
-
-```python
-import precellar
-
-assay = precellar.Assay('https://raw.githubusercontent.com/regulatory-genomics/precellar/refs/heads/main/seqspec_templates/scifi_atac.yaml')
-
-data = precellar.examples.scifi_atac()
-assay.update_read('I2', fastq=data['I2'])
-assay.update_read('R1', fastq=data['R1'])
-assay.update_read('R2', fastq=data['R2'])
-
-atac_qc = (
-    precellar.FastqPipeline(assay, modality="atac")
-    .align_with(
-        precellar.aligners.BwaMem2("BWA_MEM2_index/Zea_mays"),
-        num_threads=8,
-    )
-    .run_sink(precellar.sinks.FragmentsSink("fragments.tsv.zst"))
-)
-print(atac_qc)
-```
-
-</details>
-
-
-### Multi-Omics
-
-<details>
-<summary>10x single-cell multiome (Gene expression + ATAC)</summary>
-
-```python
-import precellar
-
-assay = precellar.Assay('https://raw.githubusercontent.com/regulatory-genomics/precellar/refs/heads/main/seqspec_templates/10x_rna_atac.yaml')
-
-data = precellar.examples.txg_multiome()
-assay.add_illumina_reads('rna')
-assay.update_read('rna-R1', fastq=data['rna-R1'])
-assay.update_read('rna-R2', fastq=data['rna-R2'])
-
-assay.add_illumina_reads('atac', forward_strand_workflow=True)
-assay.update_read('atac-I2', fastq=data['atac-I2'])
-assay.update_read('atac-R1', fastq=data['atac-R1'])
-assay.update_read('atac-R2', fastq=data['atac-R2'])
-
-rna_qc = (
-    precellar.FastqPipeline(assay, modality="rna")
-    .align_with(
-        precellar.aligners.Star("STAR_reference/refdata-gex-GRCm39-2024-A"),
-        num_threads=8,
-    )
-    .run_sink(precellar.sinks.GeneQuantificationSink("gene_matrix.h5ad"))
-)
-print(rna_qc)
-
-atac_qc = (
-    precellar.FastqPipeline(assay, modality="atac")
-    .align_with(
-        precellar.aligners.BwaMem2("/data/Public/BWA_MEM2_index/GRCm39"),
-        num_threads=8,
-    )
-    .run_sink(precellar.sinks.FragmentsSink("fragments.tsv.zst"))
-)
-print(atac_qc)
-```
-
-</details>
-
-
-<details>
-<summary>SHARE-seq</summary>
-
-```python
-import precellar
-
-assay = precellar.Assay('https://raw.githubusercontent.com/regulatory-genomics/precellar/refs/heads/main/seqspec_templates/share_seq.yaml')
-
-data = precellar.examples.share_seq()
-assay.update_read('rna-I1', fastq=data['rna-I1'])
-assay.update_read('rna-R1', fastq=data['rna-R1'])
-assay.update_read('rna-R2', fastq=data['rna-R2'], min_len=10, max_len=10)
-
-assay.update_read('atac-I1', fastq=data['atac-I1'])
-assay.update_read('atac-R1', fastq=data['atac-R1'])
-assay.update_read('atac-R2', fastq=data['atac-R2'])
-
-rna_qc = (
-    precellar.FastqPipeline(assay, modality="rna")
-    .align_with(
-        precellar.aligners.Star("/data/Public/STAR_reference/refdata-gex-GRCh38-2024-A/star/"),
-        num_threads=8,
-    )
-    .run_sink(precellar.sinks.GeneQuantificationSink("gene_matrix.h5ad"))
-)
-print(rna_qc)
-
-atac_qc = (
-    precellar.FastqPipeline(assay, modality="atac")
-    .align_with(
-        precellar.aligners.BwaMem2("/data/Public/BWA_MEM2_index/GRCh38"),
-        num_threads=8,
-    )
-    .run_sink(precellar.sinks.FragmentsSink("fragments.tsv.zst"))
-)
-print(atac_qc)
-```
-
-</details>
-
-
-<details>
-<summary>SNARE-seq</summary>
-
-```python
-import precellar
-
-assay = precellar.Assay('https://raw.githubusercontent.com/regulatory-genomics/precellar/refs/heads/main/seqspec_templates/snare_seq.yaml')
-
-data = precellar.examples.snare_seq()
-assay.update_read('rna-R1', fastq=data['rna-R1'])
-assay.update_read('rna-R2', fastq=data['rna-R2'])
-
-assay.update_read('atac-I1', fastq=data['atac-I1'])
-assay.update_read('atac-R1', fastq=data['atac-R1'])
-assay.update_read('atac-R2', fastq=data['atac-R2'])
-
-rna_qc = (
-    precellar.FastqPipeline(assay, modality="rna")
-    .align_with(
-        precellar.aligners.Star("/data/Public/STAR_reference/GRCm39/"),
-        num_threads=8,
-    )
-    .run_sink(precellar.sinks.GeneQuantificationSink("gene_matrix.h5ad"))
-)
-print(rna_qc)
-
-atac_qc = (
-    precellar.FastqPipeline(assay, modality="atac")
-    .align_with(
-        precellar.aligners.BwaMem2("/data/Public/BWA_MEM2_index/GRCm39"),
-        num_threads=8,
-    )
-    .run_sink(precellar.sinks.FragmentsSink("fragments.tsv.zst"))
-)
-print(atac_qc)
-```
-
-</details>
-
-
-<details>
-<summary>Droplet Paired-Tag</summary>
-
-```python
-import precellar
-
-assay = precellar.Assay('https://raw.githubusercontent.com/regulatory-genomics/precellar/refs/heads/main/seqspec_templates/droplet_paired_tag.yaml')
-
-data = precellar.examples.droplet_paired_tag()
-assay.add_illumina_reads('rna')
-assay.update_read('rna-R1', fastq=data['rna-R1'])
-assay.update_read('rna-R2', fastq=data['rna-R2'])
-
-assay.add_illumina_reads('atac')
-assay.update_read('atac-I2', fastq=data['atac-I2'])
-assay.update_read('atac-R1', fastq=data['atac-R1'])
-assay.update_read('atac-R2', fastq=data['atac-R2'])
-
-rna_qc = (
-    precellar.FastqPipeline(assay, modality="rna")
-    .align_with(
-        precellar.aligners.Star("STAR_reference/refdata-gex-GRCm39-2024-A"),
-        num_threads=8,
-    )
-    .run_sink(precellar.sinks.GeneQuantificationSink("gene_matrix.h5ad"))
-)
-print(rna_qc)
-
-atac_qc = (
-    precellar.FastqPipeline(assay, modality="atac")
-    .align_with(
-        precellar.aligners.BwaMem2("/data/Public/BWA_MEM2_index/GRCm39"),
-        num_threads=8,
-    )
-    .run_sink(precellar.sinks.FragmentsSink("fragments.tsv.zst"))
-)
-print(atac_qc)
-```
-
-</details>
