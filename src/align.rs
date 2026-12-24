@@ -13,6 +13,7 @@ use pyo3::types::PyDict;
 use pyo3::BoundObject;
 use seqspec::{AssayType, Modality};
 use serde_json::{Map, Value};
+use std::collections::HashMap;
 use std::time::Duration;
 use std::{path::PathBuf, str::FromStr};
 
@@ -267,7 +268,8 @@ impl FastqPipeline {
     /// -------
     /// dict
     ///     Summary dictionary with `num_reads`, `is_long_read`, `is_paired_end`,
-    ///     `frac_valid_barcode`, `frac_with_umi`, `fastq`, optional `long_read`,
+    ///     `frac_valid_barcode`, `num_unique_barcodes`, `top1_barcode_frac`,
+    ///     `top_barcode`, `frac_with_umi`, `fastq`, optional `long_read`,
     ///     and `examples`.
     #[pyo3(
         signature = (*, max_reads=2000, num_examples=10, correct_barcode=true, num_threads=4),
@@ -306,96 +308,108 @@ impl FastqPipeline {
             plan = middleware.configure_plan(plan, num_threads as usize)?;
         }
 
-        let (is_long_read, is_paired_end, num_reads, num_valid_barcode, num_with_umi, report, examples) =
-            precellar::threads::with_threads(num_threads as usize, || -> Result<_> {
-                let mut execution =
-                    plan.build(correct_barcode, max_reads.saturating_mul(512).max(1))?;
-                let is_long_read = execution.is_long_read();
-                let is_paired_end = execution.is_paired_end();
+        let (
+            is_long_read,
+            is_paired_end,
+            num_reads,
+            num_valid_barcode,
+            num_with_umi,
+            barcode_counts,
+            report,
+            examples,
+        ) = precellar::threads::with_threads(num_threads as usize, || -> Result<_> {
+            let mut execution =
+                plan.build(correct_barcode, max_reads.saturating_mul(512).max(1))?;
+            let is_long_read = execution.is_long_read();
+            let is_paired_end = execution.is_paired_end();
 
-                let mut num_reads = 0usize;
-                let mut num_valid_barcode = 0usize;
-                let mut num_with_umi = 0usize;
-                let examples = pyo3::types::PyList::empty(py);
+            let mut num_reads = 0usize;
+            let mut num_valid_barcode = 0usize;
+            let mut num_with_umi = 0usize;
+            let mut barcode_counts: HashMap<Vec<u8>, usize> = HashMap::new();
+            let examples = pyo3::types::PyList::empty(py);
 
-                while let Some(batch) = execution.next_batch()? {
-                    py.check_signals()?;
-                    for rec in batch {
-                        num_reads += 1;
-                        let has_valid_bc = match &rec.barcode {
+            while let Some(batch) = execution.next_batch()? {
+                py.check_signals()?;
+                for rec in batch {
+                    num_reads += 1;
+                    let valid_bc = rec.barcode.as_ref().and_then(|bc| {
+                        if correct_barcode {
+                            bc.corrected.as_deref()
+                        } else {
+                            let raw = bc.raw.sequence();
+                            (!raw.is_empty()).then_some(raw)
+                        }
+                    });
+                    if let Some(bc_seq) = valid_bc {
+                        num_valid_barcode += 1;
+                        *barcode_counts.entry(bc_seq.to_vec()).or_insert(0) += 1;
+                    }
+                    if rec.umi.is_some() {
+                        num_with_umi += 1;
+                    }
+                    if examples.len() < num_examples {
+                        let item = PyDict::new(py);
+                        match &rec.barcode {
                             Some(bc) => {
-                                if correct_barcode {
-                                    bc.corrected.is_some()
-                                } else {
-                                    !bc.raw.sequence().is_empty()
-                                }
+                                item.set_item(
+                                    "barcode_raw",
+                                    String::from_utf8_lossy(bc.raw.sequence()).as_ref(),
+                                )?;
+                                item.set_item(
+                                    "barcode_corrected",
+                                    bc.corrected
+                                        .as_deref()
+                                        .map(|b| String::from_utf8_lossy(b).into_owned()),
+                                )?;
                             }
-                            None => false,
-                        };
-                        if has_valid_bc {
-                            num_valid_barcode += 1;
+                            None => {
+                                item.set_item("barcode_raw", py.None())?;
+                                item.set_item("barcode_corrected", py.None())?;
+                            }
                         }
-                        if rec.umi.is_some() {
-                            num_with_umi += 1;
-                        }
-                        if examples.len() < num_examples {
-                            let item = PyDict::new(py);
-                            match &rec.barcode {
-                                Some(bc) => {
+                        item.set_item(
+                            "umi",
+                            rec.umi
+                                .as_ref()
+                                .map(|u| String::from_utf8_lossy(u.sequence()).into_owned()),
+                        )?;
+                        for (label, r) in [("read1", &rec.read1), ("read2", &rec.read2)] {
+                            match r {
+                                Some(fq) => {
+                                    let seq = fq.sequence();
+                                    let prefix = &seq[..seq.len().min(40)];
+                                    item.set_item(format!("{label}_len"), seq.len())?;
                                     item.set_item(
-                                        "barcode_raw",
-                                        String::from_utf8_lossy(bc.raw.sequence()).as_ref(),
-                                    )?;
-                                    item.set_item(
-                                        "barcode_corrected",
-                                        bc.corrected
-                                            .as_deref()
-                                            .map(|b| String::from_utf8_lossy(b).into_owned()),
+                                        format!("{label}_prefix"),
+                                        String::from_utf8_lossy(prefix).as_ref(),
                                     )?;
                                 }
                                 None => {
-                                    item.set_item("barcode_raw", py.None())?;
-                                    item.set_item("barcode_corrected", py.None())?;
+                                    item.set_item(format!("{label}_len"), py.None())?;
+                                    item.set_item(format!("{label}_prefix"), py.None())?;
                                 }
                             }
-                            item.set_item(
-                                "umi",
-                                rec.umi
-                                    .as_ref()
-                                    .map(|u| String::from_utf8_lossy(u.sequence()).into_owned()),
-                            )?;
-                            for (label, r) in [("read1", &rec.read1), ("read2", &rec.read2)] {
-                                match r {
-                                    Some(fq) => {
-                                        let seq = fq.sequence();
-                                        let prefix = &seq[..seq.len().min(40)];
-                                        item.set_item(format!("{label}_len"), seq.len())?;
-                                        item.set_item(
-                                            format!("{label}_prefix"),
-                                            String::from_utf8_lossy(prefix).as_ref(),
-                                        )?;
-                                    }
-                                    None => {
-                                        item.set_item(format!("{label}_len"), py.None())?;
-                                        item.set_item(format!("{label}_prefix"), py.None())?;
-                                    }
-                                }
-                            }
-                            examples.append(item)?;
                         }
+                        examples.append(item)?;
                     }
                 }
-                let report = execution.finish()?;
-                Ok((
-                    is_long_read,
-                    is_paired_end,
-                    num_reads,
-                    num_valid_barcode,
-                    num_with_umi,
-                    report,
-                    examples,
-                ))
-            })??;
+            }
+            let report = execution.finish()?;
+            Ok((
+                is_long_read,
+                is_paired_end,
+                num_reads,
+                num_valid_barcode,
+                num_with_umi,
+                barcode_counts,
+                report,
+                examples,
+            ))
+        })??;
+
+        let (num_unique_barcodes, top1_barcode_frac, top_barcode) =
+            summarize_barcode_diversity(&barcode_counts, num_valid_barcode);
 
         let out = PyDict::new(py);
         out.set_item("num_reads", num_reads)?;
@@ -419,6 +433,9 @@ impl FastqPipeline {
             0.0
         };
         out.set_item("frac_valid_barcode", (frac_bc * 10000.0).round() / 10000.0)?;
+        out.set_item("num_unique_barcodes", num_unique_barcodes)?;
+        out.set_item("top1_barcode_frac", top1_barcode_frac)?;
+        out.set_item("top_barcode", top_barcode)?;
         out.set_item("frac_with_umi", (frac_umi * 10000.0).round() / 10000.0)?;
         out.set_item("fastq", value_into_pyobject(report.fastq.to_json(), py))?;
         if let Some(lr) = report.long_read {
@@ -992,6 +1009,26 @@ fn build_funnel(
     })
 }
 
+fn summarize_barcode_diversity(
+    counts: &HashMap<Vec<u8>, usize>,
+    total_valid: usize,
+) -> (usize, f64, Option<String>) {
+    let num_unique = counts.len();
+    if total_valid == 0 || num_unique == 0 {
+        return (0, 0.0, None);
+    }
+    let best = counts
+        .iter()
+        .max_by(|(k1, c1), (k2, c2)| c1.cmp(c2).then_with(|| k2.cmp(k1)));
+    match best {
+        Some((seq, &max_count)) => {
+            let frac = ((max_count as f64 / total_valid as f64) * 10000.0).round() / 10000.0;
+            (num_unique, frac, Some(String::from_utf8_lossy(seq).into_owned()))
+        }
+        None => (0, 0.0, None),
+    }
+}
+
 fn value_into_pyobject<'py>(val: Value, py: Python<'py>) -> Bound<'py, PyAny> {
     match val {
         Value::Null => py.None().into_bound(py),
@@ -1069,5 +1106,27 @@ mod tests {
         assert_eq!(report["long_read"]["barcode_extraction"]["success"], 1);
         assert!(report.get("fastq").is_some());
         assert!(report.get("alignment").is_some());
+    }
+
+    #[test]
+    fn test_summarize_barcode_diversity() {
+        let empty: HashMap<Vec<u8>, usize> = HashMap::new();
+        assert_eq!(summarize_barcode_diversity(&empty, 0), (0, 0.0, None));
+
+        let mut collapsed = HashMap::new();
+        collapsed.insert(b"ACGTACGT".to_vec(), 99);
+        collapsed.insert(b"TTTTTTTT".to_vec(), 1);
+        let (n_uniq, top_frac, top_bc) = summarize_barcode_diversity(&collapsed, 100);
+        assert_eq!(n_uniq, 2);
+        assert_eq!(top_frac, 0.99);
+        assert_eq!(top_bc.as_deref(), Some("ACGTACGT"));
+
+        let mut tied = HashMap::new();
+        tied.insert(b"GGGG".to_vec(), 5);
+        tied.insert(b"AAAA".to_vec(), 5);
+        let (n_uniq, top_frac, top_bc) = summarize_barcode_diversity(&tied, 10);
+        assert_eq!(n_uniq, 2);
+        assert_eq!(top_frac, 0.5);
+        assert_eq!(top_bc.as_deref(), Some("AAAA"));
     }
 }

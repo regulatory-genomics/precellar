@@ -92,7 +92,7 @@ for ex in preview["examples"][:3]:
     print(ex)
 ```
 
-`preview()` returns a `dict` with `num_reads`, `is_long_read`, `is_paired_end`, `frac_valid_barcode`, `frac_with_umi`, `fastq`, optional `long_read`, optional middleware metrics, and `examples`.
+`preview()` returns a `dict` with `num_reads`, `is_long_read`, `is_paired_end`, `frac_valid_barcode`, `num_unique_barcodes`, `top1_barcode_frac`, `top_barcode`, `frac_with_umi`, `fastq`, optional `long_read`, optional middleware metrics, and `examples`. A high `top1_barcode_frac` (e.g., `> 0.2`) or very low `num_unique_barcodes` flags a mis-sliced barcode region (such as accidentally slicing a fixed linker or poly-N stretch), even for whitelist-free assays.
 
 ### Attaching an Aligner: `.align_with(...)`
 

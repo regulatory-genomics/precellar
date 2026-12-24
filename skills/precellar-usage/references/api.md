@@ -101,7 +101,7 @@ For `GeneQuantificationSink`: `gtf` and `transcriptome_index` are mutually exclu
 | `.with_barcode_correction` | `(*, confidence_threshold=0.9, max_mismatch=1)` |
 | `.with_sequencing_type` | `(sequencing_type)` — `"short-read"` or `"long-read"` |
 | `.with_max_reads` | `(max_reads)` — cap records processed (great for trial runs) |
-| `.preview` | `(*, max_reads=2000, num_examples=10, correct_barcode=True, num_threads=4)` → `dict` (alignment-free slicing, barcode hit rate, QC, and sample slices) |
+| `.preview` | `(*, max_reads=2000, num_examples=10, correct_barcode=True, num_threads=4)` → `dict` (alignment-free slicing, barcode hit rate, barcode diversity `num_unique_barcodes`/`top1_barcode_frac`/`top_barcode`, QC, and sample slices) |
 | `.with_middleware` | `(middleware)` — `precellar.middleware.tfseq.FloatingBarcodeStage` |
 | `.align_with` | `(aligner, *, num_threads=8, chunk_size=10000000, mito_dna=["chrM", "M"], temp_dir=None)` → `AlignmentJob` |
 | `AlignmentJob.run_sink` | `(sink)` → `dict` (QC report) |
