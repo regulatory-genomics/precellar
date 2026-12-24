@@ -1732,7 +1732,7 @@ mod tests {
     fn spatial_fastq_build_does_not_prescan_barcodes() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let mut assay =
-            seqspec::Assay::from_path("../seqspec_templates/stereo_seq_cid25_umi10.yaml")?;
+            seqspec::Assay::from_path("../skills/precellar-usage/templates/stereo_seq_cid25_umi10.yaml")?;
         for (id, len) in [("R1", 35), ("R2", 100)] {
             let path = dir.path().join(format!("{id}.fq"));
             // A second malformed record would fail any full barcode pre-scan.
@@ -1804,7 +1804,7 @@ mod tests {
         )
         .unwrap();
 
-        let mut assay = Assay::from_path("../seqspec_templates/scNanoATAC.yaml").unwrap();
+        let mut assay = Assay::from_path("../skills/precellar-usage/templates/scNanoATAC.yaml").unwrap();
         assay.sequence_spec.get_mut("R1").unwrap().files = Some(
             fastqs
                 .iter()
@@ -1865,7 +1865,7 @@ mod tests {
         let whitelist = directory.join("umi-barcodes.txt");
         std::fs::write(&whitelist, "AACCGGTTAACCGGTT\n").unwrap();
 
-        let mut assay = Assay::from_path("../seqspec_templates/10x_rna_v3_flt_seq.yaml").unwrap();
+        let mut assay = Assay::from_path("../skills/precellar-usage/templates/10x_rna_v3_flt_seq.yaml").unwrap();
         assay.sequence_spec.get_mut("R1").unwrap().files =
             Some(vec![File::from_fastq(fastq_path, false).unwrap()]);
 

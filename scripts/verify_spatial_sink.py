@@ -25,7 +25,7 @@ import precellar
 from scipy import sparse
 
 
-TEMPLATE = Path(__file__).resolve().parents[1] / "seqspec_templates/stereo_seq_cid25_umi10.yaml"
+TEMPLATE = Path(__file__).resolve().parents[1] / "skills/precellar-usage/templates/stereo_seq_cid25_umi10.yaml"
 
 
 def assay_for(template, r1, r2):

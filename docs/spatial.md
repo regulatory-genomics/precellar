@@ -36,7 +36,7 @@ parser = argparse.ArgumentParser()
 for name in ("r1", "r2", "mask", "index", "output"):
     parser.add_argument("--" + name, required=True)
 parser.add_argument(
-    "--assay", default="seqspec_templates/stereo_seq_cid25_umi10.yaml"
+    "--assay", default="skills/precellar-usage/templates/stereo_seq_cid25_umi10.yaml"
 )
 parser.add_argument("--bin-size", type=int, default=50)
 parser.add_argument("--threads", type=int, default=8)

@@ -11,9 +11,11 @@ Use this skill when the user wants to configure a sequencing assay for `precella
 
 Load only what you need for the current step:
 
-- `references/templates-index.md` — index of built-in `seqspec_templates/` and standard primer/adapter sequences.
+- `templates/` — ready-to-use `seqspec` YAML templates for 23 common single-cell and spatial protocols.
+- `references/templates-index.md` — index of `templates/` and standard primer/adapter sequences.
 - `references/seqspec-guide.md` — complete `seqspec` 0.3.0 specification and validation rules.
 - `references/api.md` — verified `precellar` Python API, complete recipes, and anti-patterns.
+- `references/examples.md` — protocol-specific runnable recipes (RNA, ATAC, multi-omics, long-read) and `precellar.examples` datasets.
 - `references/log-diagnostics.md` — QC JSON field definitions, thresholds, and troubleshooting.
 
 ## Workflow
@@ -22,7 +24,7 @@ Follow these four stages in order. Never skip confirmation of the library layout
 
 ### 1. Identify Library Structure & Gather Requirements
 
-1. Read the user's description (or library diagram image) and check `references/templates-index.md` for the closest built-in template (`precellar.list_templates()`).
+1. Read the user's description (or library diagram image) and check `references/templates-index.md` (and the YAML files in `templates/`) for the closest template.
 2. When the library structure or read lengths are uncertain and FASTQ files are available, inspect a small sample first:
 
 ```python
@@ -47,19 +49,19 @@ info = precellar.utils.inspect_fastq("/path/to/R1.fastq.gz", max_reads=2000)
 
 ### 2. Author & Validate the seqspec YAML
 
-Prefer modifying a built-in template via the Python API over hand-editing raw YAML:
+Prefer starting from a template in `templates/` and modifying it via the Python API over hand-editing raw YAML:
 
 ```python
 import precellar
 
-assay = precellar.Assay.from_template("10x_rna_v3")
+assay = precellar.Assay("<skill_dir>/templates/10x_rna_v3.yaml")
 assay.update_region("rna-cell_barcode", onlist="/path/to/whitelist.txt.gz")
 assay.add_illumina_reads("rna", length=150)  # or assay.add_long_reads("atac", min_len=100)
 assay.update_read("rna-R1", fastq="/path/to/R1.fastq.gz")
 assay.update_read("rna-R2", fastq="/path/to/R2.fastq.gz")
 ```
 
-- When no built-in template fits, author a YAML following `references/seqspec-guide.md` and load it with `precellar.Assay(path)`.
+- When no template in `templates/` fits, author a YAML following `references/seqspec-guide.md` and load it with `precellar.Assay(path)`.
 - Always validate before proceeding, and when FASTQ files are attached, run an alignment-free preview to verify slicing and barcode extraction before building any genome alignment job:
 
 ```python

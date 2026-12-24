@@ -1344,7 +1344,7 @@ mod tests {
 
     #[test]
     fn spatial_template_extracts_only_cid_umi_and_one_target() -> anyhow::Result<()> {
-        let assay = super::Assay::from_path("../seqspec_templates/stereo_seq_cid25_umi10.yaml")?;
+        let assay = super::Assay::from_path("../skills/precellar-usage/templates/stereo_seq_cid25_umi10.yaml")?;
         for (read, info) in assay.get_segments_by_modality(super::Modality::Spatial) {
             let len = read.min_len as usize;
             let record =
@@ -1719,7 +1719,7 @@ regions: []
     #[test]
     fn test_assay_type_detection() {
         // Test using scNanoATAC.yaml - should detect as LongRead
-        let yaml_path = "../seqspec_templates/scNanoATAC.yaml";
+        let yaml_path = "../skills/precellar-usage/templates/scNanoATAC.yaml";
 
         // Check if the YAML file exists
         if !std::path::Path::new(yaml_path).exists() {
@@ -1831,7 +1831,7 @@ library_spec:
 
     #[test]
     fn test_validate_templates_and_errors() {
-        let templates_dir = Path::new("../seqspec_templates");
+        let templates_dir = Path::new("../skills/precellar-usage/templates");
         if templates_dir.exists() {
             for entry in fs::read_dir(templates_dir).unwrap() {
                 let path = entry.unwrap().path();
@@ -1926,7 +1926,7 @@ library_spec:
 
     #[test]
     fn test_update_region_and_add_long_reads() {
-        let mut assay = Assay::from_path("../seqspec_templates/10x_rna_v3.yaml").unwrap();
+        let mut assay = Assay::from_path("../skills/precellar-usage/templates/10x_rna_v3.yaml").unwrap();
         assay
             .update_region(
                 "rna-cell_barcode",

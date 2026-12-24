@@ -98,7 +98,8 @@ Definitions:
 
 | Symptom | Likely Cause | Fix |
 | --- | --- | --- |
-| `frac_valid_barcode < 0.5` | Wrong barcode position/length, wrong `reverse_complement`, or mismatched whitelist | Verify `sequence_type: onlist`, `onlist.url`, `min_len == max_len`, and `reverse_complement` |
+| `frac_valid_barcode < 0.5` | Wrong barcode position/length, wrong `reverse_complement` / `forward_strand_workflow` (ATAC I2), or mismatched whitelist | Verify `sequence_type: onlist`, `onlist.url`, `min_len == max_len`, `reverse_complement`, and Illumina I2 `forward_strand_workflow` |
+| `preview.top1_barcode_frac > 0.2` or collapsed `num_unique_barcodes` | Barcode region accidentally slices a fixed linker, adapter, or homopolymer (especially noticeable on whitelist-free assays) | Check `preview["top_barcode"]` and `preview["examples"]` to fix barcode start offset/length |
 | `frac_valid_barcode == 0.0` | Missing `region_type: barcode` or missing/unreadable `onlist` | Check `assay.validate(check_files=True)` and `assay.whitelist(modality)` |
 | `frac_confidently_mapped < 0.5` | Wrong species/genome build, contamination, or untrimmed adapters | Check reference genome and inspect sink metrics |
 | `frac_unmapped > 0.5` with normal `frac_valid_barcode` | Wrong reference or reversed R2 read orientation | Check R2 `strand` and reference genome |

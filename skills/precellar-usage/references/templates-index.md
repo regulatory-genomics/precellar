@@ -1,6 +1,6 @@
-# Built-in Templates & Standard Sequences
+# seqspec Templates & Standard Sequences
 
-Load any template directly via `precellar.Assay.from_template("<name>")` (or list them via `precellar.list_templates()`). Pick the closest chemistry, then adjust barcode/UMI lengths, whitelist paths (`assay.update_region(...)`), and reads (`assay.add_illumina_reads(...)` / `assay.add_long_reads(...)` + `assay.update_read(...)`).
+Templates live in `templates/<name>.yaml` inside this skill directory. Load any template directly with `precellar.Assay("<skill_dir>/templates/<name>.yaml")` (or pass a raw GitHub URL). Pick the closest chemistry, then adjust barcode/UMI lengths, whitelist paths (`assay.update_region(...)`), and reads (`assay.add_illumina_reads(...)` / `assay.add_long_reads(...)` + `assay.update_read(...)`).
 
 ## Short-Read · Single-Modal
 
@@ -11,14 +11,14 @@ Load any template directly via `precellar.Assay.from_template("<name>")` (or lis
 | `10x_rna_v3` | rna | reverse | P5-TruSeqR1-BC(16)-UMI(12)-polyT-cDNA-TruSeqR2-i7(8)-P7 | 10x 3' v3 (most common) |
 | `10x_rna_v4` | rna | reverse | Same as v3 with v4 whitelist | 10x GEM-X v4 |
 | `seekone_dd_rna_3p` | rna | reverse | P5-TruSeqR1-BC(17)-UMI(12)-polyT-cDNA-TruSeqR2-i7-P7 | SeekOne ddRNA 3' |
-| `dnbelabc4_rna_v1_dark` | rna | — (set) | DNBelab C4 RNA v1 (dark cycle) | MGI/DNBelab C4 RNA |
+| `dnbelabc4_rna_v1_dark` | rna | reverse | DNBelab C4 RNA v1 (dark cycle) | MGI/DNBelab C4 RNA |
 | `10x_atac` | atac | — | P5-BC(16)-linker(8)-NexteraR1-gDNA-NexteraR2-i7(8)-P7 | 10x scATAC |
 | `dnbelabc4_atac_v1` | atac | — | DNBelab C4 ATAC v1 | MGI/DNBelab C4 ATAC |
 | `generic_atac` | atac | — | P5-custom_read1(34)-gDNA-custom_read2(34)-BC(22)-P7 | Custom ATAC (BC in I1) |
 | `dscATAC` | atac | — | P5-R1_primer-BC1(7)-phase(0-4)-L1-BC2(7)-L2-BC3(7)-s5-ME1-gDNA-ME2-s7-i7-P7 | SureCell / dscATAC |
 | `scifi_atac` | atac | — | P5-gem_bc(16)-custom_R1-tn5_A(5)-ME1-gDNA-ME2-tn5_B(5)-custom_R2-i7-P7 | scifi-ATAC |
 | `mars_seq` | rna | — (set) | P5-TruSeqR1-plate_bc(4)-cDNA-polyA-UMI(8)-BC(7)-TruSeqR2-P7 | MARS-seq |
-| `smartseq2` | rna | — | P5-i5(10)-s5-ME1-cDNA-ME2-s7-i7(8)-pseudo_bc(4-10)-P7 | Smart-seq2 (no UMI) |
+| `smartseq2` | rna | unstranded | P5-i5(10)-s5-ME1-cDNA-ME2-s7-i7(8)-pseudo_bc(4-10)-P7 | Smart-seq2 (no UMI) |
 | `sci_rna_seq3` | rna | — (set) | P5-i5-i5_primer-hairpin_bc(9-10)-linker(6)-UMI(8)-rt_bc(10)-polyT-cDNA-ME-s7-i7 | sci-RNA-seq3 |
 | `stereo_seq_cid25_umi10` | spatial | — | Spatial CID(25)-UMI(10)-cDNA | Stereo-seq spatial |
 
