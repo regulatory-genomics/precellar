@@ -11,7 +11,7 @@ Templates live in `templates/<name>.yaml` inside this skill directory. Load any 
 | `10x_rna_v3` | rna | reverse | P5-TruSeqR1-BC(16)-UMI(12)-polyT-cDNA-TruSeqR2-i7(8)-P7 | 10x 3' v3 (most common) |
 | `10x_rna_v4` | rna | reverse | Same as v3 with v4 whitelist | 10x GEM-X v4 |
 | `seekone_dd_rna_3p` | rna | reverse | P5-TruSeqR1-BC(17)-UMI(12)-polyT-cDNA-TruSeqR2-i7-P7 | SeekOne ddRNA 3' |
-| `dnbelabc4_rna_v1_dark` | rna | — (set) | DNBelab C4 RNA v1 (dark cycle) | MGI/DNBelab C4 RNA |
+| `dnbelabc4_rna_v1_dark` | rna | reverse | DNBelab C4 RNA v1 (dark cycle) | MGI/DNBelab C4 RNA |
 | `10x_atac` | atac | — | P5-BC(16)-linker(8)-NexteraR1-gDNA-NexteraR2-i7(8)-P7 | 10x scATAC |
 | `dnbelabc4_atac_v1` | atac | — | DNBelab C4 ATAC v1 | MGI/DNBelab C4 ATAC |
 | `generic_atac` | atac | — | P5-custom_read1(34)-gDNA-custom_read2(34)-BC(22)-P7 | Custom ATAC (BC in I1) |

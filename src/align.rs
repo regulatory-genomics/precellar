@@ -333,14 +333,17 @@ impl FastqPipeline {
                 py.check_signals()?;
                 for rec in batch {
                     num_reads += 1;
-                    let valid_bc = rec.barcode.as_ref().and_then(|bc| {
-                        if correct_barcode {
-                            bc.corrected.as_deref()
-                        } else {
-                            let raw = bc.raw.sequence();
-                            (!raw.is_empty()).then_some(raw)
-                        }
-                    });
+                    let valid_bc = rec
+                        .barcode
+                        .as_ref()
+                        .and_then(|bc| {
+                            if correct_barcode {
+                                bc.corrected.as_deref()
+                            } else {
+                                Some(bc.raw.sequence())
+                            }
+                        })
+                        .filter(|s| !s.is_empty());
                     if let Some(bc_seq) = valid_bc {
                         num_valid_barcode += 1;
                         *barcode_counts.entry(bc_seq.to_vec()).or_insert(0) += 1;

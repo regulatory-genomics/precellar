@@ -70,7 +70,7 @@ When quantifying RNA alignments from a non-STAR aligner such as `Minimap2`, supp
 import precellar
 
 assay = precellar.Assay("<skill_dir>/templates/10x_rna_v3_flt_seq.yaml")
-assay.update_region("rna-cell_barcode", onlist="/path/to/3M-february-2018.txt.gz")
+assay.update_region("10x_barcode", onlist="/path/to/3M-february-2018.txt.gz")
 assay.update_read("R1", fastq="/path/to/ont_reads.fastq.gz")
 
 rna_qc = (

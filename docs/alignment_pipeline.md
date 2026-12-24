@@ -190,9 +190,9 @@ precellar.sinks.GeneQuantificationSink(
 | `strandedness` | `None` | `"forward"`, `"reverse"`, `"unstranded"`, or `"auto"`. If omitted, uses `assay.chemistry_strandedness` (required for RNA/spatial). |
 | `transcriptome_index` | `None` | Path to a STAR index directory providing `geneInfo.tab`, `transcriptInfo.tab`, `exonInfo.tab`, `chrNameLength.txt`, and `chrStart.txt`. Use with non-STAR aligners such as `Minimap2`. Mutually exclusive with `gtf`. |
 | `gtf` | `None` | Path to a GTF annotation file (plain, `.gz`, or `.zst`). Works with any aligner. Mutually exclusive with `transcriptome_index`. |
-| `micro_intron_length` | `50` | Annotated introns `<=` this length are exempted from intron-retention classification. Set `0` for strict behavior. |
-| `junction_tolerance` | `0` | Allowed base shift between observed splice junctions and annotated exon boundaries. Use `0` for short reads, `4` for PacBio, `6` for ONT. |
-| `min_intron_overlap` | `5` | Minimum bases extending past a non-terminal exon boundary into an intron to classify as spanning rather than exonic. |
+| `micro_intron_length` | `None` (effective: `50`) | Annotated introns `<=` this length are exempted from intron-retention classification. Set `0` for strict behavior. |
+| `junction_tolerance` | `None` (effective: `0`) | Allowed base shift between observed splice junctions and annotated exon boundaries. Use `0` for short reads, `4` for PacBio, `6` for ONT. |
+| `min_intron_overlap` | `None` (effective: `5`) | Minimum bases extending past a non-terminal exon boundary into an intron to classify as spanning rather than exonic. |
 | `layout` | `None` | `precellar.spatial.SpatialLayout.stereo_seq(mask, bin_size=...)` for `modality="spatial"` (see [Spatial Processing](spatial.md)). |
 
 > [!NOTE]
@@ -238,11 +238,11 @@ Top-level keys:
 
 | Key | Present When | Contents |
 | --- | --- | --- |
-| `funnel` | Always | Unified read/read-pair retention from `input` through `structure_valid`, `valid_barcode`, `aligned`, `uniquely_mapped`, and `assigned`/`unique_fragments`, all sharing the same `input` denominator (`frac_of_input`). |
+| `funnel` | Always | Unified read/read-pair retention from `input` through `passed_fastq` (and optional `passed_middleware`), `valid_barcode`, `mapped`/`confidently_mapped` (or `properly_paired`), and `transcriptomic`/`unique_umi` or `valid_fragments`/`unique_fragments`, all sharing `input_count` as the common denominator (`frac_of_input`). |
 | `fastq` | Always | Total input records, base quality (`frac_q30_bases`), and per-read misformed structure counts (`frac_reads_with_misformed_structure`). |
 | `alignment` | Always | Valid barcode fraction (`frac_valid_barcode`), mapping rates (`frac_confidently_mapped`, `frac_properly_paired`, `frac_mitochondrial`), and 100%-normalized stage breakdowns. |
-| `gene_quantification` | `GeneQuantificationSink` | Mapping breakdown (`frac_transcriptomic`, `frac_exonic`, `frac_intronic`, `frac_antisense`, `frac_intergenic`) and UMI/cell quantification stats (`frac_duplicates`, cells, genes). |
-| `fragment` | `FragmentsSink` | Unique fragments, duplication rate (`frac_duplicates`), mitochondrial fraction, and NFR/TSS-related fragment length metrics. |
+| `gene_quantification` | `GeneQuantificationSink` | Mapping breakdown (`frac_transcriptomic`, `frac_exonic`, `frac_intronic`, `frac_antisense`, `frac_intergenic`, etc.) and UMI quantification stats (`num_unique_umi`, `frac_duplicates`, `frac_spliced`, `frac_unspliced`, `frac_ambiguous`). |
+| `fragment` | `FragmentsSink` | Total and unique fragments (`total_fragments`, `num_unique_fragments`), duplication rate (`frac_duplicates`), NFR/mononucleosome fractions, and `size_breakdown` (`nfr`, `mono_nucleosome`, `multi_nucleosome`). |
 | `long_read` | Long-read assays | Adapter orientation, composite alignment, barcode extraction, and consensus metrics. |
 
 ---
@@ -272,7 +272,7 @@ qc = (
 import precellar
 
 assay = precellar.Assay("skills/precellar-usage/templates/10x_rna_v3_flt_seq.yaml")
-assay.update_region("rna-cell_barcode", onlist="/path/to/3M-february-2018.txt.gz")
+assay.update_region("10x_barcode", onlist="/path/to/3M-february-2018.txt.gz")
 assay.update_read("R1", fastq="ont_reads.fastq.gz")
 
 qc = (
