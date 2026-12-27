@@ -71,17 +71,25 @@ pub enum Orientation {
 pub(crate) enum FingerPrint {
     Single {
         reference_id: u16,
-        coord_5p: u32,
+        coord_5p: i32,
         orientation: Orientation,
         umi: Option<String>,
     },
     Paired {
         reference_id: u16,
-        left_coord_5p: u32,
-        right_coord_5p: u32,
+        left_coord_5p: i32,
+        right_coord_5p: i32,
         orientation: Orientation,
         umi: Option<String>,
     },
+}
+
+impl FingerPrint {
+    pub(crate) fn has_umi(&self) -> bool {
+        match self {
+            FingerPrint::Single { umi, .. } | FingerPrint::Paired { umi, .. } => umi.is_some(),
+        }
+    }
 }
 
 /// Minimal information about an alignment extracted from the BAM record.
@@ -89,8 +97,8 @@ pub(crate) enum FingerPrint {
 pub(crate) struct AlignmentMini {
     pub alignment_start: u32, // 1-based start of the alignment
     pub alignment_end: u32,   // 1-based end of the alignment
-    pub unclipped_start: u32, // 1-based start of the alignment without soft/hard clipping
-    pub unclipped_end: u32,   // 1-based end of the alignment without soft/hard clipping
+    pub unclipped_start: i32, // 1-based start of the alignment without soft/hard clipping
+    pub unclipped_end: i32,   // 1-based end of the alignment without soft/hard clipping
     pub flags: u16,
     pub snps: Option<SNVs>, // SNPs in the alignment
 }
@@ -122,8 +130,8 @@ impl AlignmentMini {
         Ok(Self {
             alignment_start,
             alignment_end,
-            unclipped_start: alignment_start.wrapping_sub(clipped_start),
-            unclipped_end: alignment_end + clipped_end,
+            unclipped_start: i32::try_from(alignment_start)? - i32::try_from(clipped_start)?,
+            unclipped_end: i32::try_from(alignment_end)? + i32::try_from(clipped_end)?,
             flags: rec.flags().bits(),
             snps: if compute_snv {
                 Some(SNVs::try_from(rec)?)
@@ -141,19 +149,11 @@ impl AlignmentMini {
         Flags::from_bits_retain(self.flags).is_first_segment()
     }
 
-    pub fn unclipped_5p(&self) -> u32 {
+    pub fn unclipped_5p(&self) -> i32 {
         if self.is_reverse_complemented() {
             self.unclipped_end
         } else {
             self.unclipped_start
-        }
-    }
-
-    pub fn alignment_5p(&self) -> u32 {
-        if self.is_reverse_complemented() {
-            self.alignment_end
-        } else {
-            self.alignment_start
         }
     }
 }
@@ -163,6 +163,7 @@ pub struct AlignmentInfo {
     pub(crate) name: String,
     pub(crate) reference_sequence_id: u16,
     pub(crate) reference_sequence: String,
+    pub(crate) reference_length: u64,
     pub(crate) read1: AlignmentMini,
     pub(crate) read2: Option<AlignmentMini>,
     pub(crate) barcode: String,
@@ -181,17 +182,18 @@ impl AlignmentInfo {
             .reference_sequence_id()
             .context("no reference sequence id")?
             .try_into()?;
-        let reference_sequence = header
+        let (ref_name, ref_seq) = header
             .reference_sequences()
             .get_index(reference_sequence_id as usize)
-            .unwrap()
-            .0
-            .to_string();
+            .unwrap();
+        let reference_sequence = ref_name.to_string();
+        let reference_length = ref_seq.length().get() as u64;
         let umi = get_umi(rec)?;
         Ok(Some(Self {
             name,
             reference_sequence_id,
             reference_sequence,
+            reference_length,
             read1: AlignmentMini::new(rec, compute_snv)?,
             read2: None,
             barcode: barcode.unwrap(),
@@ -227,15 +229,15 @@ impl AlignmentInfo {
         if reference_sequence_id1 != reference_sequence_id2 {
             return Ok(None);
         }
+        let (ref_name, ref_seq) = header
+            .reference_sequences()
+            .get_index(reference_sequence_id1 as usize)
+            .unwrap();
         Ok(Some(Self {
             name: name1.to_string(),
             reference_sequence_id: reference_sequence_id1,
-            reference_sequence: header
-                .reference_sequences()
-                .get_index(reference_sequence_id1 as usize)
-                .unwrap()
-                .0
-                .to_string(),
+            reference_sequence: ref_name.to_string(),
+            reference_length: ref_seq.length().get() as u64,
             read1: AlignmentMini::new(rec1, compute_snv)?,
             read2: Some(AlignmentMini::new(rec2, compute_snv)?),
             barcode: barcode1.unwrap(),
@@ -298,22 +300,27 @@ impl From<&AlignmentInfo> for FingerPrint {
 }
 
 pub trait RemoveDuplicates: Iterator {
-    /// Removes PCR duplicates from the a collection of AlignmentInfo.
-    /// Returns a HashMap where the key is the FingerPrint and the items are unqie fragments.
-    fn remove_duplicates(self) -> HashMap<FingerPrint, Fragment>
+    /// Removes PCR duplicates from a collection of `AlignmentInfo`.
+    /// Returns a `HashMap` keyed by `FingerPrint` with deduplicated fragments.
+    fn remove_duplicates(
+        self,
+        shift_left: i64,
+        shift_right: i64,
+    ) -> HashMap<FingerPrint, Fragment>
     where
         Self: Iterator<Item = AlignmentInfo> + Sized,
     {
         let mut result: HashMap<FingerPrint, Fragment> = HashMap::new();
         self.for_each(|ali| {
             let fingerprint = FingerPrint::from(&ali);
-            result
-                .entry(fingerprint)
-                .and_modify(|x| {
-                    x.count += 1;
-                    x.extended.as_mut().map(|snps| snps.add(&ali));
-                })
-                .or_insert(Fragment::from_alignment(ali));
+            if let Some(existing) = result.get_mut(&fingerprint) {
+                existing.count += 1;
+                if let Some(snps) = existing.extended.as_mut() {
+                    snps.add(&ali);
+                }
+            } else if let Some(fragment) = Fragment::from_alignment(ali, shift_left, shift_right) {
+                result.insert(fingerprint, fragment);
+            }
         });
         result
     }

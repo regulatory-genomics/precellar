@@ -150,13 +150,18 @@ pub struct Fragment {
 }
 
 impl Fragment {
-    fn from_alignment(value: AlignmentInfo) -> Fragment {
+    fn from_alignment(value: AlignmentInfo, shift_left: i64, shift_right: i64) -> Option<Fragment> {
         let extended = ExtendedFields::new(&value);
         if value.read2.is_none() {
-            Fragment {
+            let start = (value.read1.alignment_start as u64).saturating_sub(1);
+            let end = (value.read1.alignment_end as u64).min(value.reference_length);
+            if end <= start {
+                return None;
+            }
+            Some(Fragment {
                 chrom: value.reference_sequence.clone(),
-                start: value.read1.alignment_start as u64 - 1,
-                end: value.read1.alignment_end as u64,
+                start,
+                end,
                 barcode: Some(value.barcode.clone()),
                 count: 1,
                 strand: Some(if value.read1.is_reverse_complemented() {
@@ -165,25 +170,30 @@ impl Fragment {
                     Strand::Forward
                 }),
                 extended,
-            }
+            })
         } else {
-            let rec1_5p = value.read1.alignment_5p();
-            let rec2_5p = value.read2.as_ref().unwrap().alignment_5p();
-            let (start, end) = if rec1_5p < rec2_5p {
+            let rec1_5p = value.read1.unclipped_5p() as i64;
+            let rec2_5p = value.read2.as_ref().unwrap().unclipped_5p() as i64;
+            let (raw_start, raw_end) = if rec1_5p < rec2_5p {
                 (rec1_5p, rec2_5p)
             } else {
                 (rec2_5p, rec1_5p)
             };
+            let start = (raw_start - 1 + shift_left).max(0);
+            let end = (raw_end + shift_right).min(value.reference_length as i64);
+            if end <= start {
+                return None;
+            }
 
-            Fragment {
+            Some(Fragment {
                 chrom: value.reference_sequence.clone(),
-                start: start as u64 - 1,
+                start: start as u64,
                 end: end as u64,
                 barcode: Some(value.barcode.clone()),
                 count: 1,
                 strand: None,
                 extended,
-            }
+            })
         }
     }
 }
@@ -409,32 +419,44 @@ impl<'a, I: Iterator<Item = AlignmentInfo>, F: FnMut(&AlignmentInfo) -> String> 
 
     fn next(&mut self) -> Option<Self::Item> {
         let (_, chunk) = self.iter.next()?;
-        let mut fragments: Vec<_> = chunk
+        let mut keyed: Vec<(bool, Fragment)> = chunk
             .into_iter()
-            .remove_duplicates()
+            .remove_duplicates(self.shift_left, self.shift_right)
             .drain()
-            .flat_map(|(_, mut frag)| {
-                if frag.strand().is_none() {
-                    // perform fragment length correction for paired-end reads
-                    frag.set_start(frag.start().saturating_add_signed(self.shift_left));
-                    frag.set_end(frag.end().saturating_add_signed(self.shift_right));
-                }
-                if frag.len() > 0 {
-                    Some(frag)
-                } else {
-                    None
-                }
-            })
+            .map(|(fp, frag)| (fp.has_umi(), frag))
             .collect();
         crate::threads::run(|| {
-            fragments.par_sort_unstable_by(|a, b| {
+            keyed.par_sort_unstable_by(|(umi_a, a), (umi_b, b)| {
                 a.chrom()
                     .cmp(b.chrom())
                     .then_with(|| a.start().cmp(&b.start()))
                     .then_with(|| a.end().cmp(&b.end()))
-                    .then_with(|| a.score().as_deref().cmp(&b.score().as_deref()))
+                    .then_with(|| a.strand().cmp(&b.strand()))
+                    .then_with(|| umi_a.cmp(umi_b))
+                    .then_with(|| a.count.cmp(&b.count))
             })
         });
+        let mut fragments: Vec<Fragment> = Vec::with_capacity(keyed.len());
+        let mut prev_has_umi = false;
+        for (has_umi, frag) in keyed {
+            let can_merge = !has_umi
+                && !prev_has_umi
+                && frag.strand.is_none()
+                && frag.extended.is_none()
+                && fragments.last().is_some_and(|last| {
+                    last.extended.is_none()
+                        && last.chrom == frag.chrom
+                        && last.start == frag.start
+                        && last.end == frag.end
+                        && last.strand == frag.strand
+                });
+            if can_merge {
+                fragments.last_mut().unwrap().count += frag.count;
+            } else {
+                prev_has_umi = has_umi;
+                fragments.push(frag);
+            }
+        }
         Some(fragments)
     }
 }
@@ -484,4 +506,141 @@ fn filter_read_pair<R: Record>(pair: (&R, &R), min_q: u8) -> bool {
     filter_read(pair.0, min_q)
         && filter_read(pair.1, min_q)
         && pair.0.flags().unwrap().is_properly_segmented()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bstr::BString;
+    use noodles_sam::{
+        self as sam,
+        header::record::value::{map::ReferenceSequence, Map},
+    };
+    use std::num::NonZeroUsize;
+
+    fn test_header() -> Header {
+        let reference_sequences = [(
+            BString::from("chr1"),
+            Map::<ReferenceSequence>::new(NonZeroUsize::try_from(248956422).unwrap()),
+        )]
+        .into_iter()
+        .collect();
+        sam::Header::builder()
+            .set_reference_sequences(reference_sequences)
+            .build()
+    }
+
+    fn parse_record(header: &Header, sam_line: &str) -> sam::alignment::RecordBuf {
+        let rec = sam::Record::try_from(sam_line.as_bytes()).unwrap();
+        sam::alignment::RecordBuf::try_from_alignment_record(header, &rec).unwrap()
+    }
+
+    #[test]
+    fn paired_fragment_uses_unclipped_5p_and_shifts() {
+        let header = test_header();
+        // Forward R1 with no 5' clip (pos=10069, 42M1I7M) and reverse R2 with 6S 5' clip (pos=10352, 14S29M6S).
+        let r1 = parse_record(
+            &header,
+            "q1\t99\tchr1\t10069\t40\t42M1I7M\t=\t10352\t312\tAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\tFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF\tCB:Z:ATCCTGCGTCTGGGAA",
+        );
+        let r2 = parse_record(
+            &header,
+            "q1\t147\tchr1\t10352\t40\t14S29M6S\t=\t10069\t-312\tAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\tFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF\tCB:Z:ATCCTGCGTCTGGGAA",
+        );
+        let ali = AlignmentInfo::from_read_pair((&r1, &r2), &header, false)
+            .unwrap()
+            .unwrap();
+        let frag = Fragment::from_alignment(ali, 4, -5).unwrap();
+        assert_eq!(frag.start, 10072);
+        assert_eq!(frag.end, 10381);
+    }
+
+    #[test]
+    fn near_contig_start_soft_clip_does_not_underflow() {
+        let header = test_header();
+        // pos=2 with 3S 5' clip -> unclipped 1-based start = -1, 0-based = -2, +4 shift => 2.
+        let r1 = parse_record(
+            &header,
+            "q2\t99\tchr1\t2\t40\t3S47M\t=\t100\t148\tAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\tFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF\tCB:Z:ATCCTGCGTCTGGGAA",
+        );
+        let r2 = parse_record(
+            &header,
+            "q2\t147\tchr1\t100\t40\t50M\t=\t2\t-148\tAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\tFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF\tCB:Z:ATCCTGCGTCTGGGAA",
+        );
+        let ali = AlignmentInfo::from_read_pair((&r1, &r2), &header, false)
+            .unwrap()
+            .unwrap();
+        let frag = Fragment::from_alignment(ali, 4, -5).unwrap();
+        assert_eq!(frag.start, 2);
+        assert_eq!(frag.end, 144);
+    }
+
+    #[test]
+    fn coalesces_duplicate_coordinates_across_orientations() {
+        let header = test_header();
+        // FR pair (100..200) and RF pair with identical unclipped 5p endpoints (100..200).
+        let fr1 = parse_record(
+            &header,
+            "q3\t99\tchr1\t100\t40\t50M\t=\t151\t101\tAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\tFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF\tCB:Z:ATCCTGCGTCTGGGAA",
+        );
+        let fr2 = parse_record(
+            &header,
+            "q3\t147\tchr1\t151\t40\t50M\t=\t100\t-101\tAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\tFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF\tCB:Z:ATCCTGCGTCTGGGAA",
+        );
+        let rf1 = parse_record(
+            &header,
+            "q4\t83\tchr1\t51\t40\t50M\t=\t200\t-199\tAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\tFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF\tCB:Z:ATCCTGCGTCTGGGAA",
+        );
+        let rf2 = parse_record(
+            &header,
+            "q4\t163\tchr1\t200\t40\t50M\t=\t51\t199\tAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\tFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF\tCB:Z:ATCCTGCGTCTGGGAA",
+        );
+        let a1 = AlignmentInfo::from_read_pair((&fr1, &fr2), &header, false)
+            .unwrap()
+            .unwrap();
+        let a2 = AlignmentInfo::from_read_pair((&rf1, &rf2), &header, false)
+            .unwrap()
+            .unwrap();
+        let chunks = vec![a1, a2].into_iter().chunk_by(|x| x.barcode.clone());
+        let unique = UniqueFragments {
+            shift_left: 4,
+            shift_right: -5,
+            chunks,
+        };
+        let mut out: Vec<Vec<Fragment>> = (&unique).into_iter().collect();
+        assert_eq!(out.len(), 1);
+        let frags = out.pop().unwrap();
+        assert_eq!(frags.len(), 1);
+        assert_eq!(frags[0].start, 103);
+        assert_eq!(frags[0].end, 195);
+        assert_eq!(frags[0].count, 2);
+    }
+
+    #[test]
+    fn near_contig_end_soft_clip_is_clamped_to_reference_length() {
+        let reference_sequences = [(
+            BString::from("chr1"),
+            Map::<ReferenceSequence>::new(NonZeroUsize::try_from(200).unwrap()),
+        )]
+        .into_iter()
+        .collect();
+        let header = sam::Header::builder()
+            .set_reference_sequences(reference_sequences)
+            .build();
+        // Reverse R2 at pos=181 with 20M30S -> unclipped_end = 230, -5 shift = 225, clamped to 200.
+        let r1 = parse_record(
+            &header,
+            "q5\t99\tchr1\t50\t40\t50M\t=\t181\t151\tAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\tFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF\tCB:Z:ATCCTGCGTCTGGGAA",
+        );
+        let r2 = parse_record(
+            &header,
+            "q5\t147\tchr1\t181\t40\t20M30S\t=\t50\t-151\tAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\tFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF\tCB:Z:ATCCTGCGTCTGGGAA",
+        );
+        let ali = AlignmentInfo::from_read_pair((&r1, &r2), &header, false)
+            .unwrap()
+            .unwrap();
+        let frag = Fragment::from_alignment(ali, 4, -5).unwrap();
+        assert_eq!(frag.start, 53);
+        assert_eq!(frag.end, 200);
+    }
 }
