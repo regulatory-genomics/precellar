@@ -25,7 +25,7 @@ use noodles_sam::alignment::record::Cigar;
 use noodles_sam::alignment::record::{cigar::op::Kind, Flags};
 use noodles_sam::alignment::RecordBuf;
 use noodles_sam::Header;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::hash::Hash;
 
 use crate::align::SNVs;
@@ -56,7 +56,7 @@ use crate::fragment::Fragment;
 //
 // RF_secondstrand outward       3' <==1==---------- 5'
 //                               5' ----------==2==> 3'
-#[derive(Eq, PartialEq, Debug, Hash)]
+#[derive(Eq, PartialEq, Debug, Hash, Clone, Copy)]
 pub enum Orientation {
     F,
     R,
@@ -156,6 +156,14 @@ impl AlignmentMini {
             self.unclipped_start
         }
     }
+
+    pub fn alignment_5p(&self) -> i32 {
+        if self.is_reverse_complemented() {
+            self.alignment_end as i32
+        } else {
+            self.alignment_start as i32
+        }
+    }
 }
 
 #[derive(Encode, Decode, Debug)]
@@ -246,17 +254,22 @@ impl AlignmentInfo {
     }
 }
 
-impl From<&AlignmentInfo> for FingerPrint {
-    fn from(ali: &AlignmentInfo) -> FingerPrint {
+impl FingerPrint {
+    pub(crate) fn from_alignment(ali: &AlignmentInfo, use_aligned_5p_for_single_end: bool) -> Self {
         if ali.read2.is_none() {
             let orientation = if ali.read1.is_reverse_complemented() {
                 Orientation::R
             } else {
                 Orientation::F
             };
+            let coord_5p = if use_aligned_5p_for_single_end {
+                ali.read1.alignment_5p()
+            } else {
+                ali.read1.unclipped_5p()
+            };
             FingerPrint::Single {
                 reference_id: ali.reference_sequence_id,
-                coord_5p: ali.read1.unclipped_5p(),
+                coord_5p,
                 orientation,
                 umi: ali.umi.clone(),
             }
@@ -302,17 +315,24 @@ impl From<&AlignmentInfo> for FingerPrint {
 pub trait RemoveDuplicates: Iterator {
     /// Removes PCR duplicates from a collection of `AlignmentInfo`.
     /// Returns a `HashMap` keyed by `FingerPrint` with deduplicated fragments.
+    ///
+    /// When `single_end_dedup_tolerance > 0`, single-end fragments sharing the
+    /// same `(reference_id, orientation, umi)` whose 5' coordinates fall within
+    /// `single_end_dedup_tolerance` bp of a higher-abundance anchor are merged
+    /// into that anchor (unless `extended` SNV records are present).
     fn remove_duplicates(
         self,
         shift_left: i64,
         shift_right: i64,
+        use_aligned_5p_for_single_end: bool,
+        single_end_dedup_tolerance: u32,
     ) -> HashMap<FingerPrint, Fragment>
     where
         Self: Iterator<Item = AlignmentInfo> + Sized,
     {
         let mut result: HashMap<FingerPrint, Fragment> = HashMap::new();
         self.for_each(|ali| {
-            let fingerprint = FingerPrint::from(&ali);
+            let fingerprint = FingerPrint::from_alignment(&ali, use_aligned_5p_for_single_end);
             if let Some(existing) = result.get_mut(&fingerprint) {
                 existing.count += 1;
                 if let Some(snps) = existing.extended.as_mut() {
@@ -322,8 +342,90 @@ pub trait RemoveDuplicates: Iterator {
                 result.insert(fingerprint, fragment);
             }
         });
-        result
+        if single_end_dedup_tolerance == 0 {
+            return result;
+        }
+        collapse_single_end_within_tolerance(result, single_end_dedup_tolerance)
     }
+}
+
+/// Abundance-anchored greedy clustering of single-end fragments within `tolerance` bp.
+/// Prevents single-linkage chaining by only merging candidates directly into an anchor
+/// whose 5' coordinate is within `tolerance` bp.
+fn collapse_single_end_within_tolerance(
+    input: HashMap<FingerPrint, Fragment>,
+    tolerance: u32,
+) -> HashMap<FingerPrint, Fragment> {
+    type GroupKey = (u16, Orientation, Option<String>);
+    let mut output: HashMap<FingerPrint, Fragment> = HashMap::with_capacity(input.len());
+    let mut groups: HashMap<GroupKey, Vec<(i32, Fragment)>> = HashMap::new();
+
+    for (fp, frag) in input {
+        match fp {
+            FingerPrint::Single {
+                reference_id,
+                coord_5p,
+                orientation,
+                umi,
+            } if frag.extended.is_none() => {
+                groups
+                    .entry((reference_id, orientation, umi))
+                    .or_default()
+                    .push((coord_5p, frag));
+            }
+            other => {
+                output.insert(other, frag);
+            }
+        }
+    }
+
+    let tol = tolerance as i64;
+    for ((reference_id, orientation, umi), mut entries) in groups {
+        // Highest support first; break ties deterministically by ascending 5' coordinate.
+        entries.sort_unstable_by(|(coord_a, frag_a), (coord_b, frag_b)| {
+            frag_b
+                .count
+                .cmp(&frag_a.count)
+                .then_with(|| coord_a.cmp(coord_b))
+        });
+
+        let mut anchors: Vec<(i32, Fragment)> = Vec::new();
+        let mut by_coord: BTreeMap<i32, usize> = BTreeMap::new();
+
+        for (coord_5p, frag) in entries {
+            let lo = (coord_5p as i64 - tol).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+            let hi = (coord_5p as i64 + tol).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+            let best_anchor = by_coord
+                .range(lo..=hi)
+                .min_by_key(|(&anchor_coord, &idx)| {
+                    let dist = (coord_5p as i64 - anchor_coord as i64).abs();
+                    (dist, std::cmp::Reverse(anchors[idx].1.count), anchor_coord)
+                })
+                .map(|(_, &idx)| idx);
+
+            if let Some(idx) = best_anchor {
+                anchors[idx].1.count += frag.count;
+            } else {
+                let idx = anchors.len();
+                anchors.push((coord_5p, frag));
+                by_coord.insert(coord_5p, idx);
+            }
+        }
+
+        for (coord_5p, frag) in anchors {
+            output.insert(
+                FingerPrint::Single {
+                    reference_id,
+                    coord_5p,
+                    orientation,
+                    umi: umi.clone(),
+                },
+                frag,
+            );
+        }
+    }
+
+    output
 }
 
 impl<T> RemoveDuplicates for T where T: Iterator<Item = AlignmentInfo> + Sized {}

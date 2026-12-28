@@ -20,6 +20,7 @@ pub(crate) struct AlignmentContext {
     pub(crate) num_threads: u16,
     pub(crate) mito_dna: Vec<String>,
     pub(crate) temp_dir: Option<PathBuf>,
+    pub(crate) is_long_read: bool,
     pub(crate) transcript_annotator: Option<precellar::transcriptome::TxAligner>,
     pub(crate) spatial_provenance: Option<String>,
 }
@@ -203,6 +204,7 @@ pub(crate) struct FragmentsSink {
     compute_snv: bool,
     compression: Option<String>,
     compression_level: Option<u32>,
+    dedup_tolerance: Option<u32>,
 }
 
 #[pymethods]
@@ -224,10 +226,13 @@ impl FragmentsSink {
     ///     omitted.
     /// compression_level : int, keyword-only, optional
     ///     Compression level passed to the writer.
+    /// dedup_tolerance : int, keyword-only, optional
+    ///     Maximum 5' coordinate distance (bp) for single-end deduplication.
+    ///     Defaults to 5 bp for long-read runs and 0 bp for short-read runs.
     #[new]
     #[pyo3(signature = (
         output, *, shift_left=4, shift_right=-5, compute_snv=false,
-        compression=None, compression_level=None
+        compression=None, compression_level=None, dedup_tolerance=None
     ))]
     fn new(
         output: PathBuf,
@@ -236,6 +241,7 @@ impl FragmentsSink {
         compute_snv: bool,
         compression: Option<String>,
         compression_level: Option<u32>,
+        dedup_tolerance: Option<u32>,
     ) -> Self {
         Self {
             output,
@@ -244,6 +250,7 @@ impl FragmentsSink {
             compute_snv,
             compression,
             compression_level,
+            dedup_tolerance,
         }
     }
 }
@@ -278,6 +285,10 @@ impl AlignmentSink for FragmentsSink {
             shift_right: self.shift_right,
             temp_dir: context.temp_dir.clone(),
             compute_snv: self.compute_snv,
+            use_aligned_5p_for_single_end: context.is_long_read,
+            single_end_dedup_tolerance: self
+                .dedup_tolerance
+                .unwrap_or(if context.is_long_read { 5 } else { 0 }),
             ..Default::default()
         };
         let mut fragment_qc = QcFragment::default();

@@ -827,10 +827,12 @@ impl AlignmentJobState {
         // It gets the Rust aligner; the Python object stays on this thread.
         let runner = AlignmentRunner::new(aligner.inner_mut(), self.num_threads)
             .with_mito_dna(self.mito_dna.iter().cloned());
+        let is_long_read = execution.is_long_read();
         let mut context = AlignmentContext {
             num_threads: self.num_threads,
             mito_dna: self.mito_dna,
             temp_dir: self.temp_dir,
+            is_long_read,
             transcript_annotator,
             spatial_provenance,
         };

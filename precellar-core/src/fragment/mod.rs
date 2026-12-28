@@ -316,6 +316,8 @@ pub struct IntoFragOpts {
     pub chunk_size: usize,
     pub temp_dir: Option<PathBuf>,
     pub compute_snv: bool, // Whether to compute SNVs for fragments.
+    pub use_aligned_5p_for_single_end: bool, // Use clipped alignment 5' end for single-end dedup (e.g. long reads).
+    pub single_end_dedup_tolerance: u32, // Max 5' coordinate distance (bp) for single-end dedup clustering.
 }
 
 impl Default for IntoFragOpts {
@@ -327,6 +329,8 @@ impl Default for IntoFragOpts {
             chunk_size: 10000000,
             temp_dir: None,
             compute_snv: false,
+            use_aligned_5p_for_single_end: false,
+            single_end_dedup_tolerance: 0,
         }
     }
 }
@@ -373,6 +377,8 @@ pub trait IntoFragments: Iterator {
         UniqueFragments {
             shift_left: opts.shift_left,
             shift_right: opts.shift_right,
+            use_aligned_5p_for_single_end: opts.use_aligned_5p_for_single_end,
+            single_end_dedup_tolerance: opts.single_end_dedup_tolerance,
             chunks: sorted.chunk_by(|x| x.barcode.clone()),
         }
     }
@@ -388,6 +394,8 @@ where
 pub struct UniqueFragments<I: Iterator, F> {
     shift_left: i64,
     shift_right: i64,
+    use_aligned_5p_for_single_end: bool,
+    single_end_dedup_tolerance: u32,
     chunks: itertools::ChunkBy<String, I, F>,
 }
 
@@ -401,6 +409,8 @@ impl<'a, I: Iterator<Item = AlignmentInfo>, F: FnMut(&AlignmentInfo) -> String> 
         UniqueFragmentsIter {
             shift_left: self.shift_left,
             shift_right: self.shift_right,
+            use_aligned_5p_for_single_end: self.use_aligned_5p_for_single_end,
+            single_end_dedup_tolerance: self.single_end_dedup_tolerance,
             iter: self.chunks.into_iter(),
         }
     }
@@ -409,6 +419,8 @@ impl<'a, I: Iterator<Item = AlignmentInfo>, F: FnMut(&AlignmentInfo) -> String> 
 pub struct UniqueFragmentsIter<'a, I: Iterator, F> {
     shift_left: i64,
     shift_right: i64,
+    use_aligned_5p_for_single_end: bool,
+    single_end_dedup_tolerance: u32,
     iter: itertools::structs::Groups<'a, String, I, F>,
 }
 
@@ -421,7 +433,12 @@ impl<'a, I: Iterator<Item = AlignmentInfo>, F: FnMut(&AlignmentInfo) -> String> 
         let (_, chunk) = self.iter.next()?;
         let mut keyed: Vec<(bool, Fragment)> = chunk
             .into_iter()
-            .remove_duplicates(self.shift_left, self.shift_right)
+            .remove_duplicates(
+                self.shift_left,
+                self.shift_right,
+                self.use_aligned_5p_for_single_end,
+                self.single_end_dedup_tolerance,
+            )
             .drain()
             .map(|(fp, frag)| (fp.has_umi(), frag))
             .collect();
@@ -605,6 +622,8 @@ mod tests {
         let unique = UniqueFragments {
             shift_left: 4,
             shift_right: -5,
+            use_aligned_5p_for_single_end: false,
+            single_end_dedup_tolerance: 0,
             chunks,
         };
         let mut out: Vec<Vec<Fragment>> = (&unique).into_iter().collect();
@@ -642,5 +661,60 @@ mod tests {
         let frag = Fragment::from_alignment(ali, 4, -5).unwrap();
         assert_eq!(frag.start, 53);
         assert_eq!(frag.end, 200);
+    }
+
+    #[test]
+    fn long_read_single_end_dedup_uses_aligned_5p_and_tolerance() {
+        let header = test_header();
+        // Three forward long-read alignments of the same UMI molecule:
+        // - r1, r2 land at aligned start 1000 with different 5' soft-clip lengths (20S vs 45S)
+        // - r3 lands at aligned start 1003 (within 5 bp tolerance) with 30S
+        // - r4 lands at aligned start 1012 (outside 5 bp tolerance) -> distinct fragment
+        // - r5 lands at aligned start 1000 with a different UMI -> distinct fragment
+        let seq = "A".repeat(100);
+        let qual = "F".repeat(100);
+        let r1 = parse_record(
+            &header,
+            &format!("lr1\t0\tchr1\t1000\t60\t20S80M\t*\t0\t0\t{seq}\t{qual}\tCB:Z:ATCCTGCGTCTGGGAA\tRX:Z:ACGTACGT"),
+        );
+        let r2 = parse_record(
+            &header,
+            &format!("lr2\t0\tchr1\t1000\t60\t45S55M\t*\t0\t0\t{seq}\t{qual}\tCB:Z:ATCCTGCGTCTGGGAA\tRX:Z:ACGTACGT"),
+        );
+        let r3 = parse_record(
+            &header,
+            &format!("lr3\t0\tchr1\t1003\t60\t30S70M\t*\t0\t0\t{seq}\t{qual}\tCB:Z:ATCCTGCGTCTGGGAA\tRX:Z:ACGTACGT"),
+        );
+        let r4 = parse_record(
+            &header,
+            &format!("lr4\t0\tchr1\t1012\t60\t10S90M\t*\t0\t0\t{seq}\t{qual}\tCB:Z:ATCCTGCGTCTGGGAA\tRX:Z:ACGTACGT"),
+        );
+        let r5 = parse_record(
+            &header,
+            &format!("lr5\t0\tchr1\t1000\t60\t20S80M\t*\t0\t0\t{seq}\t{qual}\tCB:Z:ATCCTGCGTCTGGGAA\tRX:Z:TTTTTTTT"),
+        );
+        let alis: Vec<AlignmentInfo> = [&r1, &r2, &r3, &r4, &r5]
+            .into_iter()
+            .map(|r| AlignmentInfo::from_read(r, &header, false).unwrap().unwrap())
+            .collect();
+        let chunks = alis.into_iter().chunk_by(|x| x.barcode.clone());
+        let unique = UniqueFragments {
+            shift_left: 4,
+            shift_right: -5,
+            use_aligned_5p_for_single_end: true,
+            single_end_dedup_tolerance: 5,
+            chunks,
+        };
+        let mut out: Vec<Vec<Fragment>> = (&unique).into_iter().collect();
+        assert_eq!(out.len(), 1);
+        let frags = out.pop().unwrap();
+        assert_eq!(frags.len(), 3);
+        // Distinct UMI at 999 (count=1) and anchored cluster at 999 (count=3), plus distant read at 1011 (count=1).
+        assert_eq!(frags[0].start, 999);
+        assert_eq!(frags[0].count, 1);
+        assert_eq!(frags[1].start, 999);
+        assert_eq!(frags[1].count, 3);
+        assert_eq!(frags[2].start, 1011);
+        assert_eq!(frags[2].count, 1);
     }
 }
