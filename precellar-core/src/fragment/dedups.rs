@@ -84,14 +84,6 @@ pub(crate) enum FingerPrint {
     },
 }
 
-impl FingerPrint {
-    pub(crate) fn has_umi(&self) -> bool {
-        match self {
-            FingerPrint::Single { umi, .. } | FingerPrint::Paired { umi, .. } => umi.is_some(),
-        }
-    }
-}
-
 /// Minimal information about an alignment extracted from the BAM record.
 #[derive(Encode, Decode, Debug)]
 pub(crate) struct AlignmentMini {
