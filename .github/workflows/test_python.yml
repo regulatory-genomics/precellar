@@ -37,6 +37,9 @@ jobs:
     - name: Install the project
       run: uv sync --all-groups
 
+    - name: Check API docs sync
+      run: uv run python scripts/check_api_docs_sync.py
+
   build-wheel:
     needs: build-and-test
     if: ${{ startsWith(github.ref, 'refs/tags/') || contains(github.event.head_commit.message, '[wheel]') }}
