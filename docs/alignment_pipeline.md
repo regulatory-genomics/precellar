@@ -153,18 +153,19 @@ Discards alignments and returns only FASTQ + alignment QC metrics (useful for al
 
 Writes alignments to a BAM file at `output`.
 
-### `FragmentsSink(output, *, shift_left=4, shift_right=-5, compute_snv=False, compression=None, compression_level=None)`
+### `FragmentsSink(output, *, shift_left=4, shift_right=-5, compute_snv=False, compression=None, compression_level=None, dedup_tolerance=None)`
 
-Writes coordinate-sorted, deduplicated ATAC/DNA fragments.
+Writes deduplicated ATAC/DNA fragments.
 
 | Parameter | Default | Description |
 | --- | --- | --- |
 | `output` | *(required)* | Output path (e.g., `"fragments.tsv.gz"` or `"fragments.tsv.zst"`). |
-| `shift_left` | `4` | Tn5 shift applied to the left end of fragments. |
-| `shift_right` | `-5` | Tn5 shift applied to the right end of fragments. |
+| `shift_left` | `4` | Tn5 shift applied to the left end of paired-end fragments. |
+| `shift_right` | `-5` | Tn5 shift applied to the right end of paired-end fragments. |
 | `compute_snv` | `False` | Append alignment SNV columns to each fragment line. |
 | `compression` | `None` | Explicit compression (`"gzip"`, `"zstd"`, etc.); inferred from `output` suffix when omitted. |
 | `compression_level` | `None` | Optional writer compression level. |
+| `dedup_tolerance` | `None` | Maximum 5' coordinate distance (bp) for single-end deduplication. Defaults to `5` bp for long-read runs (using clipped alignment 5' coordinates) and `0` bp for short-read runs. |
 
 ### `GeneQuantificationSink(...)`
 

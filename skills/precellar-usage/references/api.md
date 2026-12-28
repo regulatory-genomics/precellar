@@ -88,7 +88,7 @@ Common `Minimap2` presets: `splice:hq` (long-read RNA), `map-ont` / `map-hifi` (
 | --- | --- | --- |
 | `NullSink` | `()` | None (QC only) |
 | `BamSink` | `(output)` | BAM file |
-| `FragmentsSink` | `(output, *, shift_left=4, shift_right=-5, compute_snv=False, compression=None, compression_level=None)` | Deduplicated fragments TSV |
+| `FragmentsSink` | `(output, *, shift_left=4, shift_right=-5, compute_snv=False, compression=None, compression_level=None, dedup_tolerance=None)` | Deduplicated fragments TSV |
 | `GeneQuantificationSink` | `(output, *, strandedness=None, transcriptome_index=None, gtf=None, micro_intron_length=None, junction_tolerance=None, min_intron_overlap=None, layout=None)` | `.h5ad` gene count matrix |
 
 For `GeneQuantificationSink`: `gtf` and `transcriptome_index` are mutually exclusive. Omit both when using STAR (which embeds annotation in its index). For long-read RNA, set `junction_tolerance=4` (PacBio) or `6` (ONT).
