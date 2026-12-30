@@ -1,0 +1,14 @@
+schema_version: 2
+tasks: agent_tests
+with: [python:precellar]
+variants:
+  tool_only: {}
+  tool_with_skill: {add: [skills/precellar-usage]}
+repeat: 1
+budget:
+  max_turns: 100
+  timeout: 900
+requires:
+  python:
+    precellar: [Assay.validate, utils.trim_fastq]
+review: {enabled: true, scope: suite, sample: 10, pass_sample: 1}

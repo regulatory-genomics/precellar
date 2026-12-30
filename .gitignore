@@ -80,3 +80,5 @@ CLAUDE.*
 .python-version
 
 Cargo.lock
+
+.gewu-evolve/
