@@ -6,6 +6,7 @@ mod pyseqspec;
 mod sinks;
 mod spatial;
 mod ucf;
+mod rna_ends;
 mod utils;
 
 use anyhow::{bail, Result};

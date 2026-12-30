@@ -558,7 +558,8 @@ where
         self.qc.num_umi_duplicates = self.qc.num_matched - num_unique_umis;
 
         if self.output_num_umis {
-            self.output.write_all(b"cell_barcode\tname\tnum_uniq_umis\ttotal_count\n")?;
+            self.output
+                .write_all(b"cell_barcode\tname\tnum_uniq_umis\ttotal_count\n")?;
         } else {
             self.output.write_all(b"cell_barcode\tname\tumi_counts\n")?;
         }
@@ -590,6 +591,7 @@ mod tests {
     ) -> AnnotatedFastq {
         let quality_scores = vec![b'I'; sequence.len()];
         AnnotatedFastq {
+            capture: None,
             barcode: cell_barcode.map(|barcode| crate::align::Barcode {
                 raw: fastq::Record::new(
                     fastq::record::Definition::default(),

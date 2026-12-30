@@ -32,6 +32,9 @@ pub(crate) struct OutputReport {
 }
 
 pub(crate) trait AlignmentSink {
+    fn capture_ends(&self) -> bool {
+        false
+    }
     fn spatial_layout(&self) -> Option<&Arc<precellar::spatial::SpatialLayout>> {
         None
     }
@@ -96,11 +99,7 @@ fn parse_strandedness(
     }
 }
 
-pub(crate) fn fragment_file_header(
-    compute_snv: bool,
-    shift_left: i64,
-    shift_right: i64,
-) -> String {
+pub(crate) fn fragment_file_header(compute_snv: bool, shift_left: i64, shift_right: i64) -> String {
     let header = if compute_snv {
         "# chromosome\tstart\tend\tbarcode\tcount\tstrand\talignment1_start\talignment1_snv\talignment2_start\talignment2_snv"
     } else {
@@ -452,16 +451,13 @@ impl AlignmentSink for GeneQuantificationSink {
         alignments: &mut AlignProgressBar<'_>,
         context: &mut AlignmentContext,
     ) -> Result<Option<OutputReport>> {
-        let annotator = context
-            .transcript_annotator
-            .take()
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "gene quantification requires a STAR aligner, \
+        let annotator = context.transcript_annotator.take().ok_or_else(|| {
+            anyhow::anyhow!(
+                "gene quantification requires a STAR aligner, \
                      GeneQuantificationSink(transcriptome_index=...), or \
                      GeneQuantificationSink(gtf=...)"
-                )
-            })?;
+            )
+        })?;
         let mut quantifier = Quantifier::new(annotator)?;
         quantifier.num_threads = context.num_threads as usize;
         quantifier.temp_dir = context.temp_dir.clone();

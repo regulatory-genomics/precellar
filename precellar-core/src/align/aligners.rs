@@ -25,6 +25,7 @@ pub type MultiMapR = MultiMap<RecordBuf>;
 /// Represents a set of alignments (primary and optional secondary alignments) for a single sequencing read.
 #[derive(Debug, Clone)]
 pub struct MultiMap<R> {
+    pub capture: Option<std::sync::Arc<crate::ucf::rna_ends::Capture>>,
     /// The primary alignment for the read.
     pub primary: R,
     /// Optional secondary alignments for the read.
@@ -38,7 +39,11 @@ impl<R: Record> MultiMap<R> {
     /// * `primary` - The primary alignment for the read.
     /// * `others` - Optional secondary alignments for the read.
     pub fn new(primary: R, others: Option<Vec<R>>) -> Self {
-        Self { primary, others }
+        Self {
+            primary,
+            others,
+            capture: None,
+        }
     }
 
     /// Return the number of records.
@@ -71,6 +76,7 @@ impl<R: Record> MultiMap<R> {
 impl<R> From<R> for MultiMap<R> {
     fn from(record: R) -> Self {
         Self {
+            capture: None,
             primary: record,
             others: None,
         }

@@ -842,7 +842,10 @@ impl AlignmentJobState {
             plan = middleware.configure_plan(plan, self.num_threads as usize)?;
         }
 
-        let execution = plan.build(true, self.num_threads as usize * self.chunk_size)?;
+        let mut execution = plan.build(true, self.num_threads as usize * self.chunk_size)?;
+        if sink.capture_ends() {
+            execution.capture_ends()?;
+        }
         log::info!(
             "Aligning {} reads to reference genome ...",
             execution.read_summary()
@@ -974,7 +977,10 @@ fn build_funnel(
     if paired {
         stages.push(("valid_barcode", report.alignment.valid_barcode_pairs()));
         if !is_gene_quant {
-            stages.push(("properly_paired", report.alignment.properly_paired_barcoded()));
+            stages.push((
+                "properly_paired",
+                report.alignment.properly_paired_barcoded(),
+            ));
         }
     } else {
         stages.push(("valid_barcode", report.alignment.valid_barcode_reads()));
@@ -1052,7 +1058,11 @@ fn summarize_barcode_diversity(
     match best {
         Some((seq, &max_count)) => {
             let frac = ((max_count as f64 / total_valid as f64) * 10000.0).round() / 10000.0;
-            (num_unique, frac, Some(String::from_utf8_lossy(seq).into_owned()))
+            (
+                num_unique,
+                frac,
+                Some(String::from_utf8_lossy(seq).into_owned()),
+            )
         }
         None => (0, 0.0, None),
     }

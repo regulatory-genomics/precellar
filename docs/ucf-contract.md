@@ -29,3 +29,7 @@ logical fields.
 Run the producer's focused tests and the UCF reader compatibility tests before
 publishing a new producer revision. The test in `src/ucf.rs` pins the schema,
 coordinate, identity, and multiplicity fields that downstream code relies on.
+
+## RNA end evidence
+
+`ScRnaUcfSink(path, storage="v2", alignments="primary", end_evidence=True, end_window=16)` writes `path.with_suffix(".ends")`. One short-read assay without sequence-changing middleware is supported. The opt-in capture copies the synchronized raw reads for a batch. The external sort carries temporary offsets. Windows include soft clips, boundary flanks and original Phred values. Default off. X/I/D export remains independently controlled by compute_snv. Register both digests after success. Never discover sidecars by filename on a subsequent run. Pre-alignment rejection metrics are in FASTQ QC.

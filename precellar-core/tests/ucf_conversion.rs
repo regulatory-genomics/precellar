@@ -201,6 +201,7 @@ fn sc_rna_rows_sort_by_locus_then_cell() {
     let mut rows = Vec::new();
     for (start, cell) in [(50u32, 1u32), (10, 2), (10, 0), (90, 0)] {
         rows.push(ScRnaRow {
+            end_offset: None,
             chrom_id: 0,
             start,
             mate_chrom_id: None,

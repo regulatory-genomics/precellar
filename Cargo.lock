@@ -5412,6 +5412,7 @@ dependencies = [
  "bwa-mem2",
  "env_logger",
  "flate2",
+ "hdf5-metno",
  "indexmap",
  "indicatif 0.18.6",
  "itertools 0.15.0",
@@ -5420,6 +5421,7 @@ dependencies = [
  "minibwa",
  "minimap2",
  "nalgebra-sparse",
+ "ndarray",
  "noodles-core 0.18.0",
  "noodles-fastq",
  "noodles-gff 0.52.0",
@@ -7310,8 +7312,7 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
 name = "ucf-core"
-version = "0.1.0"
-source = "git+ssh://git@172.16.211.53:2222/gilbert/UCF.git?rev=16325f768e36c0e49ca6c533c29c046dd447ccf4#16325f768e36c0e49ca6c533c29c046dd447ccf4"
+version = "0.3.0"
 dependencies = [
  "crc32fast",
  "memmap2",
@@ -7325,13 +7326,14 @@ dependencies = [
 
 [[package]]
 name = "ucf-rna"
-version = "0.1.0"
-source = "git+ssh://git@172.16.211.53:2222/gilbert/UCF.git?rev=16325f768e36c0e49ca6c533c29c046dd447ccf4#16325f768e36c0e49ca6c533c29c046dd447ccf4"
+version = "0.3.0"
 dependencies = [
+ "crc32fast",
  "noodles 0.66.0",
  "noodles-core 0.14.0",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror 2.0.21",
  "ucf-core",
  "zstd 0.13.4",
@@ -7339,11 +7341,11 @@ dependencies = [
 
 [[package]]
 name = "ucf-sc-atac"
-version = "0.1.0"
-source = "git+ssh://git@172.16.211.53:2222/gilbert/UCF.git?rev=16325f768e36c0e49ca6c533c29c046dd447ccf4#16325f768e36c0e49ca6c533c29c046dd447ccf4"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "ucf-core",
  "zstd 0.13.4",

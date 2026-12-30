@@ -99,6 +99,7 @@ mod tests {
         let record =
             |seq: &[u8]| Record::new(Default::default(), seq.to_vec(), vec![b'I'; seq.len()]);
         AnnotatedFastq {
+            capture: None,
             barcode: Some(Barcode {
                 raw: record(cid),
                 corrected: None,

@@ -61,3 +61,5 @@ where
         .context("external sort failed")?;
     Ok(sorted.map(|item| item.map_err(anyhow::Error::from)))
 }
+
+pub mod rna_ends;

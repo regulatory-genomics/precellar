@@ -31,6 +31,7 @@ pub enum MissingBarcodePolicy {
 /// One cell-aware RNA alignment, already reduced to what UCF stores.
 #[derive(Encode, Decode, Debug, Clone, PartialEq, Eq)]
 pub struct ScRnaRow {
+    pub end_offset: Option<u64>,
     pub chrom_id: u32,
     pub start: u32,
     pub mate_chrom_id: Option<u32>,
@@ -206,6 +207,7 @@ pub fn classify_record(
         (Vec::new(), false)
     };
     Ok(ScRnaDisposition::Stored(ScRnaRow {
+        end_offset: None,
         chrom_id: u32::try_from(reference_id)?,
         start: u32::try_from(start.get() - 1)?,
         mate_chrom_id: mate.0.map(u32::try_from).transpose()?,

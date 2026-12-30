@@ -697,6 +697,8 @@ enum RnaStorage {
 
 #[pyclass(module = "precellar.sinks", name = "ScRnaUcfSink")]
 pub(crate) struct ScRnaUcfSink {
+    end_evidence: bool,
+    end_window: usize,
     output: PathBuf,
     alignments: AlignmentPolicy,
     on_missing_barcode: MissingBarcodePolicy,
@@ -746,7 +748,7 @@ impl ScRnaUcfSink {
         chunk_rows=65536, sort_chunk_size=1_000_000, zstd_level=19,
         storage="v1", block_size_bp=DEFAULT_BLOCK_SIZE_BP,
         cell_tile_size=DEFAULT_CELL_TILE_SIZE,
-        has_mate_columns=None, has_template_length_column=None
+        has_mate_columns=None, has_template_length_column=None,end_evidence=false,end_window=16
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -764,7 +766,19 @@ impl ScRnaUcfSink {
         cell_tile_size: u32,
         has_mate_columns: Option<bool>,
         has_template_length_column: Option<bool>,
+        end_evidence: bool,
+        end_window: usize,
     ) -> Result<Self> {
+        if end_evidence {
+            if storage != "v2" || alignments != "primary" || !(1..=4096).contains(&end_window) {
+                bail!("end_evidence requires v2, primary, end_window=1..4096")
+            }
+            let path = output.with_extension("ends");
+            validate_output_paths(&output, &path)?;
+            if let Some(snv) = &snv_output {
+                validate_output_paths(snv, &path)?;
+            }
+        }
         if chunk_rows == 0 {
             bail!("chunk_rows must be greater than zero");
         }
@@ -794,6 +808,8 @@ impl ScRnaUcfSink {
         }
         Ok(Self {
             output,
+            end_evidence,
+            end_window,
             alignments: parse_alignment_policy(alignments)?,
             on_missing_barcode: parse_missing_barcode_policy(on_missing_barcode)?,
             compute_snv,
@@ -828,6 +844,9 @@ pub(crate) fn register_ucf_sinks(sinks: &Bound<'_, PyModule>) -> PyResult<()> {
 }
 
 impl AlignmentSink for ScRnaUcfSink {
+    fn capture_ends(&self) -> bool {
+        self.end_evidence
+    }
     fn sample_id(&self, assays: &[seqspec::Assay]) -> Result<Option<String>> {
         single_assay_id(assays)
     }
@@ -840,6 +859,21 @@ impl AlignmentSink for ScRnaUcfSink {
         context: &mut AlignmentContext,
     ) -> Result<Option<OutputReport>> {
         let chromosomes = rna_chromosome_table(header)?;
+        let mut end_out = self
+            .end_evidence
+            .then(|| AtomicOutput::new(&self.output.with_extension("ends")))
+            .transpose()?;
+        let ends = std::cell::RefCell::new(
+            end_out
+                .as_ref()
+                .map(|a| ucf_rna::ends::Writer::new(a.path(), self.chunk_rows))
+                .transpose()?,
+        );
+        let spool = std::cell::RefCell::new(
+            self.end_evidence
+                .then(|| crate::rna_ends::Spool::new(context.temp_dir.as_deref()))
+                .transpose()?,
+        );
         let cells: Shared<Dictionary> = shared(Dictionary::default());
         let umis: Shared<Dictionary> = shared(Dictionary::default());
         let totals: Shared<ScRnaTotals> = shared(ScRnaTotals::default());
@@ -852,6 +886,8 @@ impl AlignmentSink for ScRnaUcfSink {
             let totals = Rc::clone(&totals);
             let retention = Rc::clone(&retention);
             let error_slot = Rc::clone(&error);
+            let ends = &ends;
+            let spool = &spool;
             let mut records: std::vec::IntoIter<ScRnaRow> = Vec::new().into_iter();
             let rows = std::iter::from_fn(move || loop {
                 if let Some(row) = records.next() {
@@ -866,7 +902,8 @@ impl AlignmentSink for ScRnaUcfSink {
                 }
                 let mut out = Vec::new();
                 for (read1, read2) in chunk {
-                    for record in read1.into_iter().chain(read2) {
+                    for (slot, record) in [(false, read1), (true, read2)] {
+                        let Some(record) = record else { continue };
                         for alignment in record.iter() {
                             match classify_record(
                                 alignment,
@@ -876,8 +913,46 @@ impl AlignmentSink for ScRnaUcfSink {
                                 self.on_missing_barcode,
                                 self.compute_snv,
                             ) {
-                                Ok(disposition) => {
+                                Ok(mut disposition) => {
                                     retention.borrow_mut().record(&disposition);
+                                    if let (Some(w), Some(tmp)) =
+                                        (ends.borrow_mut().as_mut(), spool.borrow_mut().as_mut())
+                                    {
+                                        let result = (|| -> Result<()> {
+                                            let c = record.capture.as_deref().ok_or_else(|| {
+                                                anyhow!("missing raw read association")
+                                            })?;
+                                            let md=alignment.data().get(&sam::alignment::record::data::field::Tag::MISMATCHED_POSITIONS).is_some();
+                                            if let ScRnaDisposition::Stored(row) = &mut disposition
+                                            {
+                                                let ev = crate::rna_ends::observation(
+                                                    c,
+                                                    slot,
+                                                    self.end_window,
+                                                    &row.cigar,
+                                                    row.flags & 16 != 0,
+                                                    md,
+                                                )?;
+                                                row.end_offset = Some(tmp.put(&ev)?);
+                                            } else {
+                                                let mut ev = crate::rna_ends::observation(
+                                                    c,
+                                                    slot,
+                                                    self.end_window,
+                                                    &[],
+                                                    false,
+                                                    md,
+                                                )?;
+                                                ev.reason = Some(format!("{disposition:?}"));
+                                                w.push(ev)?;
+                                            }
+                                            Ok(())
+                                        })();
+                                        if let Err(e) = result {
+                                            record_error(&error_slot, e);
+                                            return None;
+                                        }
+                                    }
                                     if let ScRnaDisposition::Stored(row) = disposition {
                                         out.push(row);
                                     }
@@ -970,6 +1045,7 @@ impl AlignmentSink for ScRnaUcfSink {
             None
         };
         let mut main_output = match &sidecar_path {
+            None if self.end_evidence => Some(AtomicOutput::new(&self.output)?),
             Some(_) => Some(AtomicOutput::new(&self.output)?),
             None => None,
         };
@@ -1023,6 +1099,21 @@ impl AlignmentSink for ScRnaUcfSink {
                     }
                 }
             }
+            if let (Some(w), Some(tmp)) = (ends.borrow_mut().as_mut(), spool.borrow_mut().as_mut())
+            {
+                let res = (|| -> Result<()> {
+                    w.push(
+                        tmp.get(
+                            row.end_offset
+                                .ok_or_else(|| anyhow!("missing end offset"))?,
+                        )?,
+                    )?;
+                    Ok(())
+                })();
+                if let Err(e) = res {
+                    return Some(Err(RnaError::Invalid(e.to_string())));
+                }
+            }
             row_index = row_index.saturating_add(1);
             Some(Ok(ScRnaRowInput {
                 locus_id: pack_rna_coordinate(u64::from(row.chrom_id), u64::from(row.start)),
@@ -1066,15 +1157,11 @@ impl AlignmentSink for ScRnaUcfSink {
                 let cells_v2 = cell_entries
                     .iter()
                     .map(|cell| {
-                        ScRnaV2Cell::new(
-                            cell.cell_id,
-                            cell.sample_id.clone(),
-                            cell.barcode.clone(),
-                        )
-                        .with_tile(
-                            cell.cell_id / self.cell_tile_size,
-                            cell.cell_id % self.cell_tile_size,
-                        )
+                        ScRnaV2Cell::new(cell.cell_id, cell.sample_id.clone(), cell.barcode.clone())
+                            .with_tile(
+                                cell.cell_id / self.cell_tile_size,
+                                cell.cell_id % self.cell_tile_size,
+                            )
                     })
                     .collect::<Vec<_>>();
                 let mut metadata_v2 = ScRnaV2Metadata::new("precellar", chromosomes);
@@ -1104,8 +1191,7 @@ impl AlignmentSink for ScRnaUcfSink {
                             chunk_rows: self.chunk_rows,
                             zstd_level: self.zstd_level,
                             has_mate_columns: metadata_v2.has_mate_columns,
-                            has_template_length_column: metadata_v2
-                                .has_template_length_column,
+                            has_template_length_column: metadata_v2.has_template_length_column,
                         },
                     },
                     stream,
@@ -1124,7 +1210,25 @@ impl AlignmentSink for ScRnaUcfSink {
         }
         if let Some(main) = main_output.as_mut() {
             std::fs::File::open(main.path())?.sync_all()?;
-            publish_output_pair(main, sidecar.as_mut())?;
+            if let (Some(w), Some(out)) = (ends.borrow_mut().take(), end_out.as_mut()) {
+                w.finish(&ucf_rna::ends::digest(&main_path)?, retention.stored)?;
+                let backup = backup_existing_output(&out.output)?;
+                let published = std::fs::rename(&out.staging, &out.output);
+                if let Err(err) = published {
+                    restore_output(&out.output, backup, false)?;
+                    return Err(err.into());
+                }
+                out.committed = true;
+                if let Err(e) = publish_output_pair(main, sidecar.as_mut()) {
+                    restore_output(&out.output, backup, true)?;
+                    return Err(e);
+                }
+                if let Some(p) = backup {
+                    let _ = std::fs::remove_file(p);
+                }
+            } else {
+                publish_output_pair(main, sidecar.as_mut())?;
+            }
         }
 
         let mut metrics = serde_json::Map::new();
@@ -1262,7 +1366,10 @@ mod tests {
         };
         let record = ScAtacRecordV2::new(3, 100, 150, cell.cell_id, 4, 0b101);
         assert_eq!(cell.cell_key, "sample:AAAC");
-        assert_eq!((record.chrom_id, record.start_bp, record.end_bp), (3, 100, 150));
+        assert_eq!(
+            (record.chrom_id, record.start_bp, record.end_bp),
+            (3, 100, 150)
+        );
         assert_eq!((record.cell_id, record.multiplicity), (7, 4));
     }
 

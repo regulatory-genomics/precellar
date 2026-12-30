@@ -98,14 +98,14 @@ fn sample_reads(
         let Some(annotator) = FastqAnnotator::new(&read.read_id, segment_info) else {
             continue;
         };
-        let Some(mut reader) = read
-            .try_open_discarding_short(discard_short)
-            .with_context(|| {
-                format!(
-                    "failed to open FASTQ input for assay '{}' read '{}'",
-                    assay.assay_id, read.read_id
-                )
-            })?
+        let Some(mut reader) =
+            read.try_open_discarding_short(discard_short)
+                .with_context(|| {
+                    format!(
+                        "failed to open FASTQ input for assay '{}' read '{}'",
+                        assay.assay_id, read.read_id
+                    )
+                })?
         else {
             continue;
         };
@@ -140,40 +140,33 @@ fn smoke_test_assay(
             let mut onlist_checked = 0u64;
             let mut onlist_hit = 0u64;
 
-            sample_reads(
-                assay,
-                modality,
-                sample_size,
-                false,
-                |annotator, record| {
-                    let entry = per_read.entry(annotator.read_id.clone()).or_insert((0, 0));
-                    entry.0 += 1;
-                    let Ok(segments) = annotator.segment_info.split(record) else {
-                        return;
-                    };
-                    entry.1 += 1;
-                    for segment in &segments {
-                        if !segment.is_barcode() {
-                            continue;
-                        }
-                        let should_rc = annotator.segment_info.is_reverse()
-                            ^ analyzer.should_rc(segment.region_id());
-                        let sequence = if should_rc {
-                            seqspec::utils::rev_compl(segment.seq)
-                        } else {
-                            segment.seq.to_vec()
-                        };
-                        let Some(hit) = analyzer.contains_exact(segment.region_id(), &sequence)
-                        else {
-                            continue;
-                        };
-                        onlist_checked += 1;
-                        if hit {
-                            onlist_hit += 1;
-                        }
+            sample_reads(assay, modality, sample_size, false, |annotator, record| {
+                let entry = per_read.entry(annotator.read_id.clone()).or_insert((0, 0));
+                entry.0 += 1;
+                let Ok(segments) = annotator.segment_info.split(record) else {
+                    return;
+                };
+                entry.1 += 1;
+                for segment in &segments {
+                    if !segment.is_barcode() {
+                        continue;
                     }
-                },
-            )?;
+                    let should_rc = annotator.segment_info.is_reverse()
+                        ^ analyzer.should_rc(segment.region_id());
+                    let sequence = if should_rc {
+                        seqspec::utils::rev_compl(segment.seq)
+                    } else {
+                        segment.seq.to_vec()
+                    };
+                    let Some(hit) = analyzer.contains_exact(segment.region_id(), &sequence) else {
+                        continue;
+                    };
+                    onlist_checked += 1;
+                    if hit {
+                        onlist_hit += 1;
+                    }
+                }
+            })?;
 
             let mut read_ids: Vec<&String> = per_read.keys().collect();
             read_ids.sort();
@@ -204,20 +197,14 @@ fn smoke_test_assay(
         BarcodeProcessor::LongRead(extractor) => {
             let mut sampled = 0u64;
             let mut extracted = 0u64;
-            sample_reads(
-                assay,
-                modality,
-                sample_size,
-                true,
-                |_annotator, record| {
-                    sampled += 1;
-                    if let Ok((result, _)) = extractor.extract_barcode(record) {
-                        if result.is_success() {
-                            extracted += 1;
-                        }
+            sample_reads(assay, modality, sample_size, true, |_annotator, record| {
+                sampled += 1;
+                if let Ok((result, _)) = extractor.extract_barcode(record) {
+                    if result.is_success() {
+                        extracted += 1;
                     }
-                },
-            )?;
+                }
+            })?;
 
             if sampled > 0 {
                 let ratio = extracted as f64 / sampled as f64;
@@ -592,6 +579,15 @@ pub struct FastqExecution {
 }
 
 impl FastqExecution {
+    /// Enable capture only for validated, single-assay short reads.
+    pub fn capture_ends(&mut self) -> Result<()> {
+        anyhow::ensure!(
+            self.source.readers.len() == 1 && !self.source.has_long_read() && !self.has_middleware,
+            "end evidence requires one short-read assay with no sequence-changing middleware"
+        );
+        self.source.readers[0].next_fragment = Some(0);
+        Ok(())
+    }
     /// Returns the estimated total number of logical records across all assays.
     ///
     /// This value is used for progress reporting and comes from the assay
@@ -989,8 +985,26 @@ impl<'a, A: Aligner + ?Sized> Iterator for AlignmentResult<'a, A> {
         // Align the reads.
         let results: Vec<_> = {
             let _span = timing::stage(Stage::Alignment);
+            let mut data = data;
+            let captured = data.first().is_some_and(|x| x.capture.is_some()).then(|| {
+                data.iter_mut()
+                    .map(|x| x.capture.take().map(std::sync::Arc::from))
+                    .collect::<Vec<Option<std::sync::Arc<crate::ucf::rna_ends::Capture>>>>()
+            });
             let records = data.into_iter().map(AlignmentInput::from).collect();
-            let results: Vec<_> = self.aligner.align_reads(self.num_threads, records);
+            let mut results: Vec<_> = self.aligner.align_reads(self.num_threads, records);
+            if let Some(caps) = captured {
+                if caps.len() != results.len() {
+                    self.error = Some(anyhow::anyhow!("alignment capture count mismatch"));
+                    self.complete = true;
+                    return None;
+                }
+                for ((a, b), cap) in results.iter_mut().zip(caps) {
+                    for m in a.iter_mut().chain(b) {
+                        m.capture = cap.clone();
+                    }
+                }
+            }
             if let Err(error) = self.add_qc(&results) {
                 self.error = Some(error);
                 self.complete = true;
@@ -1086,6 +1100,7 @@ impl MultiAnnotatedFqReader {
 struct AnnotatedFastqReader {
     readers: PrefetchIterator<Vec<SmallVec<[fastq::Record; 4]>>>,
     annotation: AnnotationStage,
+    next_fragment: Option<u64>,
 }
 
 /// Immutable annotation configuration shared by Rayon workers.
@@ -1137,8 +1152,9 @@ impl AnnotationStage {
     fn process_chunk<'a, I: IntoIterator<Item = &'a SmallVec<[fastq::Record; 4]>>>(
         &self,
         chunk: I,
+        base: Option<u64>,
     ) -> (Vec<AnnotatedFastq>, QcFastq, Option<QcLongRead>) {
-        process_chunk(&self.barcode_processor, &self.annotators, chunk)
+        process_chunk(&self.barcode_processor, &self.annotators, chunk, base)
     }
 }
 
@@ -1151,6 +1167,7 @@ impl AnnotatedFastqReader {
     ) -> Self {
         let (annotators, readers): (Vec<_>, Vec<_>) = iter.into_iter().unzip();
         Self {
+            next_fragment: None,
             annotation: AnnotationStage::new(annotators, barcode_processor),
             readers: PrefetchIterator::new(
                 BatchedFqReader {
@@ -1183,12 +1200,21 @@ impl AnnotatedFastqReader {
             }
         }
 
+        let base = self.next_fragment;
+        if let Some(ref mut n) = self.next_fragment {
+            *n += chunk.len() as u64;
+        }
+        use rayon::iter::IndexedParallelIterator;
         let parallel_chunk_size = (chunk.len() / 128).max(1);
         let annotation = &self.annotation;
         let processed: Vec<_> = crate::threads::run(|| {
             chunk
                 .par_chunks(parallel_chunk_size)
-                .map(|chunk| annotation.process_chunk(chunk))
+                .enumerate()
+                .map(|(i, chunk)| {
+                    annotation
+                        .process_chunk(chunk, base.map(|b| b + (i * parallel_chunk_size) as u64))
+                })
                 .collect()
         });
         let mut records = Vec::new();
@@ -1224,6 +1250,7 @@ fn process_chunk<'a, I: IntoIterator<Item = &'a SmallVec<[fastq::Record; 4]>>>(
     barcode_processor: &BarcodeProcessor,
     annotators: &[FastqAnnotator],
     chunk: I,
+    base: Option<u64>,
 ) -> (Vec<AnnotatedFastq>, QcFastq, Option<QcLongRead>) {
     let mut qc = QcFastq::default();
     let mut qc_long_read = barcode_processor.is_long_read().then(QcLongRead::default);
@@ -1233,15 +1260,42 @@ fn process_chunk<'a, I: IntoIterator<Item = &'a SmallVec<[fastq::Record; 4]>>>(
     }
     let annotated = chunk
         .into_iter()
-        .flat_map(|records| {
+        .enumerate()
+        .flat_map(|(j, records)| {
+            let mut capture = base.map(|b| crate::ucf::rna_ends::Capture {
+                fragment: b + j as u64,
+                name: String::from_utf8_lossy(records[0].name()).into_owned(),
+                reads: vec![],
+            });
             qc.num_input_records += 1;
-            let fq = records
+            let mut fq = records
                 .iter()
                 .enumerate()
                 .flat_map(|(i, record)| {
                     let annotator = &annotators[i];
                     let id = &annotator.read_id;
                     *qc.num_reads.entry(id.clone()).or_insert(0) += 1;
+                    if let Some(cap) = capture.as_mut() {
+                        let target =
+                            annotator
+                                .segment_info
+                                .split(record)
+                                .ok()
+                                .and_then(|segments| {
+                                    segments.into_iter().find(|s| s.contains_target()).map(|s| {
+                                        let start = s.seq.as_ptr() as usize
+                                            - record.sequence().as_ptr() as usize;
+                                        start..start + s.seq.len()
+                                    })
+                                });
+                        cap.reads.push(crate::ucf::rna_ends::Raw {
+                            id: id.clone(),
+                            seq: record.sequence().to_vec(),
+                            qual: record.quality_scores().to_vec(),
+                            target,
+                            reverse_slot: annotator.segment_info.is_reverse(),
+                        });
+                    }
                     match annotator.annotate(record, barcode_processor) {
                         Ok((anno, long_read_stats)) => {
                             if let (Some(qc_long_read), Some(stats)) =
@@ -1271,6 +1325,7 @@ fn process_chunk<'a, I: IntoIterator<Item = &'a SmallVec<[fastq::Record; 4]>>>(
                     this.join(other);
                     this
                 })?;
+            fq.capture = capture.map(Box::new);
             qc.update(&fq);
             if fq.barcode.is_none() || (expects_umi && fq.umi.is_none()) {
                 None
@@ -1313,7 +1368,9 @@ impl Iterator for BatchedFqReader {
 
         // Read records from all readers until reaching the batch size or record budget.
         while accumulated_length < self.batch_size
-            && self.max_records.map_or(true, |limit| self.records_read < limit)
+            && self
+                .max_records
+                .map_or(true, |limit| self.records_read < limit)
         {
             let mut max_read = 0;
             let mut min_read = usize::MAX;
@@ -1480,6 +1537,7 @@ impl FastqAnnotator {
         });
 
         Ok(AnnotatedFastq {
+            capture: None,
             barcode,
             umi,
             read1,
@@ -1549,6 +1607,7 @@ impl FastqAnnotator {
 
         Ok((
             AnnotatedFastq {
+                capture: None,
                 barcode,
                 umi: barcode_result.umi,
                 read1,
@@ -1630,6 +1689,7 @@ pub struct AlignmentInput {
 /// owned FASTQ records without copying them.
 #[derive(Debug)]
 pub struct AnnotatedFastq {
+    pub capture: Option<Box<crate::ucf::rna_ends::Capture>>,
     /// Raw and optionally corrected cell barcode.
     pub barcode: Option<Barcode>,
     /// Optional UMI sequence and quality scores.
@@ -1731,8 +1791,9 @@ mod tests {
     #[test]
     fn spatial_fastq_build_does_not_prescan_barcodes() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
-        let mut assay =
-            seqspec::Assay::from_path("../skills/precellar-usage/templates/stereo_seq_cid25_umi10.yaml")?;
+        let mut assay = seqspec::Assay::from_path(
+            "../skills/precellar-usage/templates/stereo_seq_cid25_umi10.yaml",
+        )?;
         for (id, len) in [("R1", 35), ("R2", 100)] {
             let path = dir.path().join(format!("{id}.fq"));
             // A second malformed record would fail any full barcode pre-scan.
@@ -1804,7 +1865,8 @@ mod tests {
         )
         .unwrap();
 
-        let mut assay = Assay::from_path("../skills/precellar-usage/templates/scNanoATAC.yaml").unwrap();
+        let mut assay =
+            Assay::from_path("../skills/precellar-usage/templates/scNanoATAC.yaml").unwrap();
         assay.sequence_spec.get_mut("R1").unwrap().files = Some(
             fastqs
                 .iter()
@@ -1865,7 +1927,9 @@ mod tests {
         let whitelist = directory.join("umi-barcodes.txt");
         std::fs::write(&whitelist, "AACCGGTTAACCGGTT\n").unwrap();
 
-        let mut assay = Assay::from_path("../skills/precellar-usage/templates/10x_rna_v3_flt_seq.yaml").unwrap();
+        let mut assay =
+            Assay::from_path("../skills/precellar-usage/templates/10x_rna_v3_flt_seq.yaml")
+                .unwrap();
         assay.sequence_spec.get_mut("R1").unwrap().files =
             Some(vec![File::from_fastq(fastq_path, false).unwrap()]);
 
