@@ -532,6 +532,8 @@ impl Extend<Self> for QcGeneQuant {
     }
 }
 
+
+
 impl QcGeneQuant {
     pub fn update(&mut self, alignment: Option<&TxAlignment>) {
         self.total_raw_count += 1;

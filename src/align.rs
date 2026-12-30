@@ -3,6 +3,7 @@ use crate::pyseqspec::extract_assays;
 use crate::sinks::{
     AlignmentContext, AlignmentSink, BamSink, FragmentsSink, GeneQuantificationSink, NullSink,
 };
+use crate::ucf::{ScAtacUcfSink, ScRnaUcfSink};
 use anyhow::{bail, ensure, Result};
 use indicatif::{ProgressBar, ProgressFinish, ProgressStyle};
 use precellar::align::{AlignmentBatch, AlignmentReceiver, AlignmentRunner};
@@ -621,6 +622,20 @@ pub struct AlignmentJob {
     state: Option<AlignmentJobState>,
 }
 
+fn source_paths(assays: &[seqspec::Assay]) -> Vec<String> {
+    let mut paths = Vec::new();
+    for assay in assays {
+        for read in assay.sequence_spec.values() {
+            for file in read.files.iter().flatten() {
+                if !paths.contains(&file.url) {
+                    paths.push(file.url.clone());
+                }
+            }
+        }
+    }
+    paths
+}
+
 struct AlignmentJobState {
     assays: Vec<seqspec::Assay>,
     modality: Modality,
@@ -709,8 +724,14 @@ impl AlignmentJob {
             }
             return self.take_state()?.run_sink(py, &*sink);
         }
+        if let Ok(sink) = sink.extract::<PyRef<'_, ScAtacUcfSink>>() {
+            return self.take_state()?.run_sink(py, &*sink);
+        }
+        if let Ok(sink) = sink.extract::<PyRef<'_, ScRnaUcfSink>>() {
+            return self.take_state()?.run_sink(py, &*sink);
+        }
         Err(pyo3::exceptions::PyTypeError::new_err(
-            "sink must be precellar.sinks.NullSink, precellar.sinks.BamSink, precellar.sinks.FragmentsSink, or precellar.sinks.GeneQuantificationSink",
+            "sink must be precellar.sinks.NullSink, precellar.sinks.BamSink, precellar.sinks.FragmentsSink, precellar.sinks.GeneQuantificationSink, precellar.sinks.ScAtacUcfSink, or precellar.sinks.ScRnaUcfSink",
         )
         .into())
     }
@@ -795,6 +816,9 @@ impl AlignmentJobState {
             None
         };
 
+        precellar::ucf::prepare_temp_dir(self.temp_dir.as_deref())?;
+        let sample_id = sink.sample_id(&self.assays)?.unwrap_or_default();
+        let source_paths = source_paths(&self.assays);
         let mut plan =
             FastqPlan::new(self.assays, self.modality).with_barcode_config(self.barcode_config);
         if let Some(sequencing_type) = self.sequencing_type {
@@ -833,6 +857,8 @@ impl AlignmentJobState {
             temp_dir: self.temp_dir,
             transcript_annotator,
             spatial_provenance,
+            sample_id,
+            source_paths,
         };
         let (output_qc, report) = runner.run(execution, |receiver| {
             let mut alignments = AlignProgressBar::new(receiver);

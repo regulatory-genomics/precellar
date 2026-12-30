@@ -5,6 +5,7 @@ mod middleware;
 mod pyseqspec;
 mod sinks;
 mod spatial;
+mod ucf;
 mod utils;
 
 use anyhow::{bail, Result};

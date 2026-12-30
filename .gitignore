@@ -82,3 +82,5 @@ CLAUDE.*
 Cargo.lock
 
 .gewu-evolve/
+# Pinned UCF git revision must stay reproducible in standalone builds.
+!Cargo.lock
