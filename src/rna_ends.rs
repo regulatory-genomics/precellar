@@ -1,5 +1,5 @@
 use anyhow::{ensure, Context, Result};
-use precellar::ucf::rna_ends::{ranges, Capture};
+use precellar::ucf::rna_ends::{ranges, tail_padding, Capture};
 use std::io::{Read, Seek, SeekFrom, Write};
 use ucf_rna::ends::{EndEvidence, PhysicalRead, Window};
 /// Store only offsets during the external sort. The spool is unlinked on drop.
@@ -33,6 +33,7 @@ pub fn observation(
     c: &Capture,
     slot: bool,
     n: usize,
+    tail_anchor: bool,
     cigar: &[(u32, u8)],
     rev: bool,
     md: bool,
@@ -64,7 +65,11 @@ pub fn observation(
         let t = r.target.clone().unwrap_or(0..len);
         ensure!(t.start <= t.end && t.end <= len, "invalid segment");
         let (l, h) = if r.id == physical {
-            (left, right)
+            if tail_anchor {
+                tail_padding(&r.seq[t.clone()], n, left, right)
+            } else {
+                (left, right)
+            }
         } else {
             (0, 0)
         };

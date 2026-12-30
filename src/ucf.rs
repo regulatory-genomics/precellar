@@ -699,6 +699,8 @@ enum RnaStorage {
 pub(crate) struct ScRnaUcfSink {
     end_evidence: bool,
     end_window: usize,
+    end_block_rows: usize,
+    end_tail_anchor: bool,
     output: PathBuf,
     alignments: AlignmentPolicy,
     on_missing_barcode: MissingBarcodePolicy,
@@ -728,6 +730,14 @@ impl ScRnaUcfSink {
     ///     secondary/supplementary alignments are counted in the report.
     /// on_missing_barcode : {"drop", "error"}, keyword-only, default="drop"
     ///     Skip mapped records without a CB tag and count them, or fail.
+    /// end_evidence : bool, keyword-only, default=False
+    ///     Capture physical end observations separately for primary v2 data.
+    /// end_window : int, keyword-only, default=16
+    ///     Raw bases on each side of the target boundary, in addition to clips.
+    /// end_tail_anchor : bool, keyword-only, default=False
+    ///     Preserve up to the full target when needed to anchor a terminal poly(A) or leading poly(T) run.
+    /// end_block_rows : int, keyword-only, default=256
+    ///     Evidence records per independently compressed frame (1..8192).
     /// chunk_rows : int, keyword-only, default=65536
     ///     Target rows per independently decodable UCF chunk.
     /// sort_chunk_size : int, keyword-only, default=1000000
@@ -748,7 +758,7 @@ impl ScRnaUcfSink {
         chunk_rows=65536, sort_chunk_size=1_000_000, zstd_level=19,
         storage="v1", block_size_bp=DEFAULT_BLOCK_SIZE_BP,
         cell_tile_size=DEFAULT_CELL_TILE_SIZE,
-        has_mate_columns=None, has_template_length_column=None,end_evidence=false,end_window=16
+        has_mate_columns=None, has_template_length_column=None,end_evidence=false,end_window=16,end_block_rows=256,end_tail_anchor=false
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -768,7 +778,12 @@ impl ScRnaUcfSink {
         has_template_length_column: Option<bool>,
         end_evidence: bool,
         end_window: usize,
+        end_block_rows: usize,
+        end_tail_anchor: bool,
     ) -> Result<Self> {
+        if !(1..=8192).contains(&end_block_rows) {
+            bail!("end_block_rows must be 1..8192")
+        }
         if end_evidence {
             if storage != "v2" || alignments != "primary" || !(1..=4096).contains(&end_window) {
                 bail!("end_evidence requires v2, primary, end_window=1..4096")
@@ -810,6 +825,8 @@ impl ScRnaUcfSink {
             output,
             end_evidence,
             end_window,
+            end_block_rows,
+            end_tail_anchor,
             alignments: parse_alignment_policy(alignments)?,
             on_missing_barcode: parse_missing_barcode_policy(on_missing_barcode)?,
             compute_snv,
@@ -866,7 +883,7 @@ impl AlignmentSink for ScRnaUcfSink {
         let ends = std::cell::RefCell::new(
             end_out
                 .as_ref()
-                .map(|a| ucf_rna::ends::Writer::new(a.path(), self.chunk_rows))
+                .map(|a| ucf_rna::ends::Writer::new(a.path(), self.end_block_rows))
                 .transpose()?,
         );
         let spool = std::cell::RefCell::new(
@@ -929,6 +946,7 @@ impl AlignmentSink for ScRnaUcfSink {
                                                     c,
                                                     slot,
                                                     self.end_window,
+                                                    self.end_tail_anchor,
                                                     &row.cigar,
                                                     row.flags & 16 != 0,
                                                     md,
@@ -939,6 +957,7 @@ impl AlignmentSink for ScRnaUcfSink {
                                                     c,
                                                     slot,
                                                     self.end_window,
+                                                    self.end_tail_anchor,
                                                     &[],
                                                     false,
                                                     md,

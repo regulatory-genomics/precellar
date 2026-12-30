@@ -16,15 +16,25 @@ def main():
         text=text.replace('url: '+wl.name,'url: '+str(wl))
     (d/'assay.yaml').write_text(text)
     aligner=p.aligners.Minimap2(str(d/'idx.mmi'),fasta=str(d/'reference.fa'),build_if_missing=True,preset='sr')
+    for invalid in [0,8193]:
+        try:
+            p.sinks.ScRnaUcfSink(str(d/'invalid.ucf'),storage='v2',end_evidence=True,end_block_rows=invalid)
+        except (ValueError,RuntimeError) as exc:
+            assert 'end_block_rows' in str(exc)
+        else:
+            raise AssertionError('invalid evidence block size accepted')
     for on,snv,threads in [(False,False,1),(False,True,1),(True,False,1),(True,True,2)]:
         assay=p.Assay(str(d/'assay.yaml'))
         for k in ['R1','R2']:assay.update_read(k,fastq=str((a.fixtures/(k+'.fastq')).resolve()))
         name='rna' if on and snv else f'case{int(on)}{int(snv)}'
         output=d/(name+'.ucf')
-        sink=p.sinks.ScRnaUcfSink(str(output),storage='v2',end_evidence=on,end_window=a.window,compute_snv=snv,sort_chunk_size=2,chunk_rows=2)
+        sink=p.sinks.ScRnaUcfSink(str(output),storage='v2',end_evidence=on,end_window=a.window,end_block_rows=3,compute_snv=snv,sort_chunk_size=2,chunk_rows=2)
         report=p.FastqPipeline(assay,modality='rna').with_sequencing_type('short-read').align_with(aligner,num_threads=threads,chunk_size=2,temp_dir=str(d/'sort')).run_sink(sink)
         assert report['sc_rna_ucf']['records_stored']==6,report
         assert output.with_suffix('.ends').exists()==on
+        if on:
+            with output.with_suffix('.ends').open('rb') as evidence:
+                assert evidence.read(8)==b'RNAENDS2'
         assert Path(str(output)+'.evidence.tsv.zst').exists()==snv
         (d/(name+'.json')).write_text(json.dumps(report,indent=2))
 if __name__=='__main__':main()
