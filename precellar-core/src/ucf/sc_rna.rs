@@ -447,17 +447,20 @@ pub fn sort_rows_v2(
     if block_size_bp == 0 || cell_tile_size == 0 {
         anyhow::bail!("scRNA v2 block and cell tile sizes must be greater than zero");
     }
-    let block = u64::from(block_size_bp);
-    let tile = cell_tile_size;
     super::external_sort(rows, temp_dir, chunk_size, move |a, b| {
-        a.chrom_id
-            .cmp(&b.chrom_id)
-            .then_with(|| (a.start as u64 / block).cmp(&(b.start as u64 / block)))
-            .then_with(|| (a.cell_id / tile).cmp(&(b.cell_id / tile)))
-            .then_with(|| a.start.cmp(&b.start))
-            .then_with(|| (a.cell_id % tile).cmp(&(b.cell_id % tile)))
-            .then_with(|| a.umi_id.cmp(&b.umi_id))
+        v2_key(a, block_size_bp, cell_tile_size).cmp(&v2_key(b, block_size_bp, cell_tile_size))
     })
+}
+
+pub(super) fn v2_key(row: &ScRnaRow, block: u32, tile: u32) -> [u32; 6] {
+    [
+        row.chrom_id,
+        row.start / block,
+        row.cell_id / tile,
+        row.start,
+        row.cell_id % tile,
+        row.umi_id,
+    ]
 }
 
 fn read_nh(record: &RecordBuf) -> Result<u16> {

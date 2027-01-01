@@ -31,6 +31,10 @@ noodles-sam = { version = "=0.79.0", features = ["async"] }
 polars = "0.53"
 rayon = "1.11"
 bitcode = "0.6"
+ucf-rna = { path = "../../UCF/crates/ucf-rna" }
+zstd = "0.13"
+crc32fast = "1"
+libc = "0.2"
 serde_json = "1.0"
 seqspec = { workspace = true }
 regex = "1.11"

@@ -116,7 +116,12 @@ impl<R: Record> TryFrom<Vec<R>> for MultiMap<R> {
 /// stays negligible.
 const ALIGN_CHUNK_SIZE: usize = 1024;
 
-/// Aligns `records` in tasks of [`ALIGN_CHUNK_SIZE`] records on the pool
+// FASTQ batches are sized in bases; PE150 may supply only ~166 pairs per thread.
+fn star_grain(records: usize, threads: usize) -> usize {
+    (records / threads.max(1) / 3).clamp(32, ALIGN_CHUNK_SIZE)
+}
+
+/// Aligns `records` in tasks of at most [`ALIGN_CHUNK_SIZE`] records on the pool
 /// installed by [`crate::threads::with_threads`]. Without one, a pool of
 /// `num_threads` threads is built for this call. Each pool thread clones
 /// `aligner` at most once per call and reuses the clone for all its tasks. The
@@ -144,7 +149,7 @@ where
             .map(|_| Mutex::new(None))
             .collect();
         records
-            .par_chunks(ALIGN_CHUNK_SIZE)
+            .par_chunks(star_grain(records.len(), rayon::current_num_threads()))
             .map(|chunk| {
                 let index =
                     rayon::current_thread_index().expect("alignment tasks run on a rayon pool");
@@ -638,4 +643,12 @@ mod tests {
         let output = Aligner::align_reads(&mut aligner, 1, mixed_single_end_inputs(&sequence));
         assert_mixed_single_end_slots(&output);
     }
+}
+
+#[test]
+fn bounded_star_grain() {
+    assert!(star_grain(4000, 24) <= 166);
+    assert!(star_grain(18667, 112) <= 166);
+    assert_eq!(star_grain(2_000_000, 24), 1024);
+    assert!(star_grain(0, 1) > 0);
 }

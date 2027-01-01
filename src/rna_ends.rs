@@ -1,34 +1,11 @@
 use anyhow::{ensure, Context, Result};
-use precellar::ucf::rna_ends::{ranges, tail_padding, Capture};
-use std::io::{Read, Seek, SeekFrom, Write};
+use precellar::ucf::{
+    end_sort::{pack, EndSort},
+    rna_ends::{ranges, tail_padding, Capture},
+    sc_rna::ScRnaDisposition,
+};
+use rayon::prelude::*;
 use ucf_rna::ends::{EndEvidence, PhysicalRead, Window};
-/// Store only offsets during the external sort. The spool is unlinked on drop.
-pub struct Spool(std::fs::File);
-impl Spool {
-    pub fn new(dir: Option<&std::path::Path>) -> Result<Self> {
-        Ok(Self(match dir {
-            Some(dir) => tempfile::tempfile_in(dir)?,
-            None => tempfile::tempfile()?,
-        }))
-    }
-    pub fn put(&mut self, ev: &EndEvidence) -> Result<u64> {
-        let pos = self.0.stream_position()?;
-        let v = serde_json::to_vec(ev)?;
-        self.0.write_all(&(v.len() as u64).to_le_bytes())?;
-        self.0.write_all(&v)?;
-        Ok(pos)
-    }
-    pub fn get(&mut self, pos: u64) -> Result<EndEvidence> {
-        self.0.seek(SeekFrom::Start(pos))?;
-        let mut n = [0; 8];
-        self.0.read_exact(&mut n)?;
-        let n = u64::from_le_bytes(n);
-        ensure!(n <= 128 << 20, "bad end spool length");
-        let mut bytes = vec![0; n as usize];
-        self.0.read_exact(&mut bytes)?;
-        Ok(serde_json::from_slice(&bytes)?)
-    }
-}
 pub fn observation(
     c: &Capture,
     slot: bool,
@@ -55,7 +32,7 @@ pub fn observation(
     if rev {
         std::mem::swap(&mut left, &mut right);
     }
-    let mut reads = vec![];
+    let mut reads = Vec::with_capacity(c.reads.len());
     for r in &c.reads {
         let len = r.seq.len();
         ensure!(
@@ -73,8 +50,9 @@ pub fn observation(
         } else {
             (0, 0)
         };
-        let mut windows = vec![];
-        for w in ranges(len, t, n, l, h) {
+        let intervals = ranges(len, t, n, l, h);
+        let mut windows = Vec::with_capacity(intervals.len());
+        for w in intervals {
             windows.push(Window {
                 start: w.start,
                 bases: std::str::from_utf8(&r.seq[w.clone()])?.to_owned(),
@@ -97,4 +75,49 @@ pub fn observation(
         reason: None,
         md,
     })
+}
+
+pub type Pending = (ScRnaDisposition, std::sync::Arc<Capture>, bool, bool);
+// Dictionary insertion and both ordinal streams stay in producer order.
+pub fn consume(
+    batch: &mut Vec<Pending>,
+    window: usize,
+    tail: bool,
+    sorter: &mut EndSort,
+    writer: &mut ucf_rna::ends::Writer,
+) -> Result<()> {
+    let converted = precellar::threads::run(|| {
+        batch
+            .par_drain(..)
+            .with_min_len(128)
+            .map(|(d, c, slot, md)| -> Result<_> {
+                match d {
+                    ScRnaDisposition::Stored(row) => {
+                        let ev = observation(
+                            &c,
+                            slot,
+                            window,
+                            tail,
+                            &row.cigar,
+                            row.flags & 16 != 0,
+                            md,
+                        )?;
+                        Ok(Ok((row, pack(&ev)?)))
+                    }
+                    rejected => {
+                        let mut ev = observation(&c, slot, window, tail, &[], false, md)?;
+                        ev.reason = Some(format!("{rejected:?}"));
+                        Ok(Err(ev))
+                    }
+                }
+            })
+            .collect::<Result<Vec<_>>>()
+    })?;
+    for item in converted {
+        match item {
+            Ok((row, bytes)) => sorter.push_packed(row, bytes)?,
+            Err(ev) => writer.push(ev)?,
+        }
+    }
+    Ok(())
 }

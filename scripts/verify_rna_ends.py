@@ -5,6 +5,8 @@ from pathlib import Path
 def main():
     ap=argparse.ArgumentParser()
     for k in ['module','fixtures','out']:ap.add_argument('--'+k,type=Path,required=True)
+    ap.add_argument('--format',choices=['v2','v3'],default='v2')
+    ap.add_argument('--staging',choices=['disk','memory'],default='disk')
     ap.add_argument('--window',type=int,default=16)
     a=ap.parse_args();d=a.out.resolve();d.mkdir(parents=True);(d/'sort').mkdir()
     spec=importlib.util.spec_from_file_location('precellar',a.module);p=importlib.util.module_from_spec(spec);spec.loader.exec_module(p)
@@ -28,13 +30,16 @@ def main():
         for k in ['R1','R2']:assay.update_read(k,fastq=str((a.fixtures/(k+'.fastq')).resolve()))
         name='rna' if on and snv else f'case{int(on)}{int(snv)}'
         output=d/(name+'.ucf')
-        sink=p.sinks.ScRnaUcfSink(str(output),storage='v2',end_evidence=on,end_window=a.window,end_block_rows=3,compute_snv=snv,sort_chunk_size=2,chunk_rows=2)
+        sink=p.sinks.ScRnaUcfSink(str(output),storage='v2',end_evidence=on,end_staging=a.staging,end_format=a.format,end_memory_mb=128,end_window=a.window,end_block_rows=3,compute_snv=snv,sort_chunk_size=2,chunk_rows=2)
         report=p.FastqPipeline(assay,modality='rna').with_sequencing_type('short-read').align_with(aligner,num_threads=threads,chunk_size=2,temp_dir=str(d/'sort')).run_sink(sink)
         assert report['sc_rna_ucf']['records_stored']==6,report
         assert output.with_suffix('.ends').exists()==on
         if on:
             with output.with_suffix('.ends').open('rb') as evidence:
-                assert evidence.read(8)==b'RNAENDS2'
+                assert evidence.read(8)==('RNAENDS'+a.format[-1]).encode()
+            stats=report['sc_rna_ucf']['end_sort']
+            assert stats['rows']==6 and (stats['scratch_peak_bytes']>0)==(a.staging=='disk'),stats
+            assert not any((d/'sort').iterdir())
         assert Path(str(output)+'.evidence.tsv.zst').exists()==snv
         (d/(name+'.json')).write_text(json.dumps(report,indent=2))
 if __name__=='__main__':main()

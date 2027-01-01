@@ -320,3 +320,48 @@ atac_qc = (
 )
 print(atac_qc)
 ```
+
+## RNA end evidence staging
+
+`ScRnaUcfSink(output, storage="v2", alignments="primary", end_evidence=True,
+end_staging="disk", end_memory_mb=512, end_format="v2", end_window=32)` saves
+the paired raw windows, base qualities and rejection stream. End capture stays
+off unless requested. Select the scratch volume with `align_with(..., temp_dir=...)`.
+
+* `disk` builds private sorted runs. Each checksummed Zstd frame carries both
+  bitcode rows and the associated fragment observations. Run cursors advance
+  sequentially, with a descriptor-aware merge fan-in of at most 32 and extra
+  passes as needed. Equal layout keys use the original classified row order.
+* `memory` keeps the sortable rows and windows in RAM. It fails explicitly at
+  the batch limit, with no swap-to-disk fallback. Use disk for large jobs.
+* `end_memory_mb` is a sorting budget in MiB (minimum 64). Half is reserved for
+  batch entries, charged using vector capacities plus a spare pair per record.
+  The balance allows for merge cursors and frame encoding. A single sortable
+  observation must fit the 512 KiB staging frame. STAR, upstream chunks,
+  dictionary and writer allocations, file metadata and allocator overhead are
+  outside this estimate. This is not an RSS limit. The QC `end_sort` object
+  reports batch charges, run counts, intermediate passes and scratch bytes.
+* `end_format="v3"` opts into RNAENDS3. Keep `v2` for older consumers. The
+  main alignment storage layout stays v2. Regenerate the revision and register
+  the matching pair together; equal-key order can differ from older releases.
+
+### Tuning and reading the end-sort counters
+
+`align_with(chunk_size=...)` budgets sequenced bases per thread. For example,
+24 threads and 384000 bases give about 30720 PE150 pairs per input batch.
+This is separate from the sort run and evidence page limits. The aligner
+splits each batch into tasks of 32–1024 records (a tail may be shorter).
+Window construction operates on up to 8192 classified records at a time.
+Sorting, window construction and scratch compression share the alignment pool.
+Intermediate merges move the packed observation alongside the alignment and
+only unpack it on final consumption. The last pass reuses runs that already
+fit the fan-in. Up to four additional V3 encoder threads compress independent
+pages, with a single writer committing them in submission order. The encoder
+queues and output pages count toward process RSS outside the sort batch.
+
+`qc["sc_rna_ucf"]["end_sort"]` reports `prepare_s` through opening the final
+merge cursors and `final_s` through publishing the paired output. `spill_s`,
+`intermediate_s` and `alignment_wait_s` are components of `prepare_s`.
+`alignment_wait_s` measures time waiting for input, including the producer's
+FASTQ work. Producer timing overlaps consumer work. `intermediate_rows` counts
+rewritten rows across passes; `encoders=1` denotes synchronous writing.

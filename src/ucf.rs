@@ -697,6 +697,9 @@ enum RnaStorage {
 
 #[pyclass(module = "precellar.sinks", name = "ScRnaUcfSink")]
 pub(crate) struct ScRnaUcfSink {
+    end_memory: bool,
+    end_memory_mb: usize,
+    end_v3: bool,
     end_evidence: bool,
     end_window: usize,
     end_block_rows: usize,
@@ -732,6 +735,12 @@ impl ScRnaUcfSink {
     ///     Skip mapped records without a CB tag and count them, or fail.
     /// end_evidence : bool, keyword-only, default=False
     ///     Capture physical end observations separately for primary v2 data.
+    /// end_staging : {"disk", "memory"}, default="disk"
+    ///     Stream sorted frames under temp_dir, or explicitly hold a bounded batch in RAM.
+    /// end_memory_mb : int, default=512
+    ///     MiB budget for end sorting; at least 64. Excludes aligner and UCF writers.
+    /// end_format : {"v2", "v3"}, default="v2"
+    ///     Sidecar version, independent of the main storage layout.
     /// end_window : int, keyword-only, default=16
     ///     Raw bases on each side of the target boundary, in addition to clips.
     /// end_tail_anchor : bool, keyword-only, default=False
@@ -758,7 +767,7 @@ impl ScRnaUcfSink {
         chunk_rows=65536, sort_chunk_size=1_000_000, zstd_level=19,
         storage="v1", block_size_bp=DEFAULT_BLOCK_SIZE_BP,
         cell_tile_size=DEFAULT_CELL_TILE_SIZE,
-        has_mate_columns=None, has_template_length_column=None,end_evidence=false,end_window=16,end_block_rows=256,end_tail_anchor=false
+        has_mate_columns=None, has_template_length_column=None,end_evidence=false,end_window=16,end_block_rows=256,end_tail_anchor=false, end_staging="disk",end_memory_mb=512,end_format="v2"
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -780,7 +789,19 @@ impl ScRnaUcfSink {
         end_window: usize,
         end_block_rows: usize,
         end_tail_anchor: bool,
+        end_staging: &str,
+        end_memory_mb: usize,
+        end_format: &str,
     ) -> Result<Self> {
+        if !matches!(end_staging, "disk" | "memory")
+            || end_memory_mb < 64
+            || end_memory_mb.checked_mul(1 << 20).is_none()
+        {
+            bail!("expected end_staging=disk|memory and end_memory_mb>=64");
+        }
+        if !matches!(end_format, "v2" | "v3") {
+            bail!("expected end_format=v2|v3");
+        }
         if !(1..=8192).contains(&end_block_rows) {
             bail!("end_block_rows must be 1..8192")
         }
@@ -824,6 +845,9 @@ impl ScRnaUcfSink {
         Ok(Self {
             output,
             end_evidence,
+            end_memory: end_staging == "memory",
+            end_memory_mb,
+            end_v3: end_format == "v3",
             end_window,
             end_block_rows,
             end_tail_anchor,
@@ -880,17 +904,43 @@ impl AlignmentSink for ScRnaUcfSink {
             .end_evidence
             .then(|| AtomicOutput::new(&self.output.with_extension("ends")))
             .transpose()?;
-        let ends = std::cell::RefCell::new(
+        let started = std::time::Instant::now();
+        let workers = (context.num_threads as usize / 6)
+            .clamp(1, 4)
+            .min((self.end_memory_mb / 64).max(1));
+        let ends = RefCell::new(
             end_out
                 .as_ref()
-                .map(|a| ucf_rna::ends::Writer::new(a.path(), self.end_block_rows))
+                .map(|a| -> Result<_> {
+                    if !self.end_v3 {
+                        return Ok(ucf_rna::ends::Writer::new(a.path(), self.end_block_rows)?);
+                    }
+                    let mut writer = ucf_rna::ends::Writer::new_v3(a.path(), self.end_block_rows)?;
+                    writer.set_capture(serde_json::json!({
+                        "window": self.end_window, "tail_anchor": self.end_tail_anchor,
+                        "profile": "full", "quality": "phred", "exclusion_stream": true
+                    }))?;
+                    writer.set_workers(workers)?;
+                    Ok(writer)
+                })
                 .transpose()?,
         );
-        let spool = std::cell::RefCell::new(
+        let wait = std::cell::Cell::new(std::time::Duration::ZERO);
+        let stage = RefCell::new(
             self.end_evidence
-                .then(|| crate::rna_ends::Spool::new(context.temp_dir.as_deref()))
+                .then(|| {
+                    precellar::ucf::end_sort::EndSort::new(
+                        context.temp_dir.as_deref(),
+                        self.end_memory,
+                        self.end_memory_mb,
+                        self.sort_chunk_size,
+                        self.block_size_bp,
+                        self.cell_tile_size,
+                    )
+                })
                 .transpose()?,
         );
+        let mut stage_stats = None;
         let cells: Shared<Dictionary> = shared(Dictionary::default());
         let umis: Shared<Dictionary> = shared(Dictionary::default());
         let totals: Shared<ScRnaTotals> = shared(ScRnaTotals::default());
@@ -904,19 +954,40 @@ impl AlignmentSink for ScRnaUcfSink {
             let retention = Rc::clone(&retention);
             let error_slot = Rc::clone(&error);
             let ends = &ends;
-            let spool = &spool;
+            let stage = &stage;
+            let wait = &wait;
             let mut records: std::vec::IntoIter<ScRnaRow> = Vec::new().into_iter();
             let rows = std::iter::from_fn(move || loop {
                 if let Some(row) = records.next() {
                     return Some(row);
                 }
-                let Some(chunk) = alignments.next() else {
-                    return None;
-                };
+                let mark = std::time::Instant::now();
+                let chunk = alignments.next();
+                wait.set(wait.get() + mark.elapsed());
+                let chunk = chunk?;
                 if let Err(err) = py.check_signals() {
                     record_error(&error_slot, err);
                     return None;
                 }
+                const EVIDENCE_BATCH: usize = 8192;
+                let mut pending =
+                    Vec::with_capacity(if self.end_evidence { EVIDENCE_BATCH } else { 0 });
+                let process = |pending: &mut Vec<crate::rna_ends::Pending>| -> Result<()> {
+                    if pending.is_empty() {
+                        return Ok(());
+                    }
+                    let mut ends = ends.borrow_mut();
+                    let mut sorter = stage.borrow_mut();
+                    crate::rna_ends::consume(
+                        pending,
+                        self.end_window,
+                        self.end_tail_anchor,
+                        sorter
+                            .as_mut()
+                            .ok_or_else(|| anyhow!("missing end sorter"))?,
+                        ends.as_mut().ok_or_else(|| anyhow!("missing end writer"))?,
+                    )
+                };
                 let mut out = Vec::new();
                 for (read1, read2) in chunk {
                     for (slot, record) in [(false, read1), (true, read2)] {
@@ -930,49 +1001,47 @@ impl AlignmentSink for ScRnaUcfSink {
                                 self.on_missing_barcode,
                                 self.compute_snv,
                             ) {
-                                Ok(mut disposition) => {
+                                Ok(disposition) => {
                                     retention.borrow_mut().record(&disposition);
-                                    if let (Some(w), Some(tmp)) =
-                                        (ends.borrow_mut().as_mut(), spool.borrow_mut().as_mut())
-                                    {
-                                        let result = (|| -> Result<()> {
-                                            let c = record.capture.as_deref().ok_or_else(|| {
-                                                anyhow!("missing raw read association")
-                                            })?;
-                                            let md=alignment.data().get(&sam::alignment::record::data::field::Tag::MISMATCHED_POSITIONS).is_some();
-                                            if let ScRnaDisposition::Stored(row) = &mut disposition
-                                            {
-                                                let ev = crate::rna_ends::observation(
-                                                    c,
-                                                    slot,
-                                                    self.end_window,
-                                                    self.end_tail_anchor,
-                                                    &row.cigar,
-                                                    row.flags & 16 != 0,
-                                                    md,
-                                                )?;
-                                                row.end_offset = Some(tmp.put(&ev)?);
-                                            } else {
-                                                let mut ev = crate::rna_ends::observation(
-                                                    c,
-                                                    slot,
-                                                    self.end_window,
-                                                    self.end_tail_anchor,
-                                                    &[],
-                                                    false,
-                                                    md,
-                                                )?;
-                                                ev.reason = Some(format!("{disposition:?}"));
-                                                w.push(ev)?;
-                                            }
-                                            Ok(())
-                                        })();
-                                        if let Err(e) = result {
-                                            record_error(&error_slot, e);
-                                            return None;
+                                    if let ScRnaDisposition::Stored(row) = &disposition {
+                                        let mut totals = totals.borrow_mut();
+                                        totals.blocks = totals
+                                            .blocks
+                                            .saturating_add(u64::from(row.block_count));
+                                        totals.cigars =
+                                            totals.cigars.saturating_add(row.cigar.len() as u64);
+                                        totals.max_span = totals.max_span.max(row.reference_span);
+                                        if !row.events.is_empty() {
+                                            totals.rows_with_evidence =
+                                                totals.rows_with_evidence.saturating_add(1);
+                                            totals.evidence_events = totals
+                                                .evidence_events
+                                                .saturating_add(row.events.len() as u64);
+                                        }
+                                        if row.missing_md {
+                                            totals.rows_missing_md =
+                                                totals.rows_missing_md.saturating_add(1);
                                         }
                                     }
-                                    if let ScRnaDisposition::Stored(row) = disposition {
+                                    if self.end_evidence {
+                                        let Some(capture) = record.capture.clone() else {
+                                            record_error(
+                                                &error_slot,
+                                                anyhow!("missing raw read association"),
+                                            );
+                                            return None;
+                                        };
+                                        let md = alignment.data()
+                                            .get(&sam::alignment::record::data::field::Tag::MISMATCHED_POSITIONS)
+                                            .is_some();
+                                        pending.push((disposition, capture, slot, md));
+                                        if pending.len() == EVIDENCE_BATCH {
+                                            if let Err(e) = process(&mut pending) {
+                                                record_error(&error_slot, e);
+                                                return None;
+                                            }
+                                        }
+                                    } else if let ScRnaDisposition::Stored(row) = disposition {
                                         out.push(row);
                                     }
                                 }
@@ -984,45 +1053,55 @@ impl AlignmentSink for ScRnaUcfSink {
                         }
                     }
                 }
-                {
-                    let mut totals = totals.borrow_mut();
-                    for row in &out {
-                        totals.blocks = totals.blocks.saturating_add(u64::from(row.block_count));
-                        totals.cigars = totals.cigars.saturating_add(row.cigar.len() as u64);
-                        totals.max_span = totals.max_span.max(row.reference_span);
-                        if !row.events.is_empty() {
-                            totals.rows_with_evidence = totals.rows_with_evidence.saturating_add(1);
-                            totals.evidence_events = totals
-                                .evidence_events
-                                .saturating_add(row.events.len() as u64);
-                        }
-                        if row.missing_md {
-                            totals.rows_missing_md = totals.rows_missing_md.saturating_add(1);
-                        }
-                    }
+                if let Err(e) = process(&mut pending) {
+                    record_error(&error_slot, e);
+                    return None;
                 }
                 records = out.into_iter();
             });
-            match self.storage {
-                RnaStorage::V1 => Box::new(sort_sc_rna_rows(
-                    rows,
-                    context.temp_dir.clone(),
-                    self.sort_chunk_size,
-                )?)
-                    as Box<dyn ExactSizeIterator<Item = anyhow::Result<ScRnaRow>>>,
-                RnaStorage::V2 => Box::new(sort_sc_rna_rows_v2(
-                    rows,
-                    context.temp_dir.clone(),
-                    self.sort_chunk_size,
-                    self.block_size_bp,
-                    self.cell_tile_size,
-                )?),
+            if self.end_evidence {
+                // Classification drains straight into the sorter, without retaining a whole alignment chunk of evidence.
+                for _ in rows {
+                    bail!("evidence bypassed sorter");
+                }
+                if let Some(e) = error.borrow_mut().take() {
+                    return Err(e);
+                }
+                let (sorted, stats) = stage
+                    .borrow_mut()
+                    .take()
+                    .ok_or_else(|| anyhow!("missing end sort"))?
+                    .finish()?;
+                stage_stats = Some(stats);
+                Box::new(sorted.map(|x| x.map(|(row, e)| (row, Some(e)))))
+                    as Box<
+                        dyn Iterator<Item = Result<(ScRnaRow, Option<ucf_rna::ends::EndEvidence>)>>,
+                    >
+            } else {
+                let plain = match self.storage {
+                    RnaStorage::V1 => Box::new(sort_sc_rna_rows(
+                        rows,
+                        context.temp_dir.clone(),
+                        self.sort_chunk_size,
+                    )?)
+                        as Box<dyn ExactSizeIterator<Item = anyhow::Result<ScRnaRow>>>,
+                    RnaStorage::V2 => Box::new(sort_sc_rna_rows_v2(
+                        rows,
+                        context.temp_dir.clone(),
+                        self.sort_chunk_size,
+                        self.block_size_bp,
+                        self.cell_tile_size,
+                    )?),
+                };
+                Box::new(plain.map(|x| x.map(|row| (row, None))))
             }
         };
         if let Some(error) = error.borrow_mut().take() {
             return Err(error);
         }
 
+        let prepared = started.elapsed();
+        let mut progress = std::time::Instant::now();
         let cell_entries = cells
             .borrow()
             .entries()
@@ -1090,7 +1169,7 @@ impl AlignmentSink for ScRnaUcfSink {
 
         let mut records = rows;
         let stream = std::iter::from_fn(|| {
-            let row = match records.next()? {
+            let (row, end_ev) = match records.next()? {
                 Ok(row) => row,
                 Err(err) => return Some(Err(RnaError::Invalid(err.to_string()))),
             };
@@ -1118,18 +1197,27 @@ impl AlignmentSink for ScRnaUcfSink {
                     }
                 }
             }
-            if let (Some(w), Some(tmp)) = (ends.borrow_mut().as_mut(), spool.borrow_mut().as_mut())
-            {
-                let res = (|| -> Result<()> {
-                    w.push(
-                        tmp.get(
-                            row.end_offset
-                                .ok_or_else(|| anyhow!("missing end offset"))?,
-                        )?,
-                    )?;
-                    Ok(())
-                })();
-                if let Err(e) = res {
+            if let Some(ev) = end_ev {
+                if let Err(e) = ends
+                    .borrow_mut()
+                    .as_mut()
+                    .ok_or_else(|| RnaError::Invalid("missing ends writer".into()))
+                    .and_then(|w| w.push(ev))
+                {
+                    return Some(Err(e));
+                }
+            }
+            if self.end_evidence && row_index % 65536 == 0 && progress.elapsed().as_secs() >= 30 {
+                log::info!(
+                    "RNA final merge rows={}/{} elapsed_s={:.1}",
+                    row_index,
+                    retention.stored,
+                    (started.elapsed() - prepared).as_secs_f64()
+                );
+                progress = std::time::Instant::now();
+            }
+            if row_index % 65536 == 0 {
+                if let Err(e) = py.check_signals() {
                     return Some(Err(RnaError::Invalid(e.to_string())));
                 }
             }
@@ -1253,6 +1341,19 @@ impl AlignmentSink for ScRnaUcfSink {
         let mut metrics = serde_json::Map::new();
         metrics.insert("cells".to_owned(), cell_entries.len().into());
         metrics.insert("umis".to_owned(), umi_entries.len().into());
+        if let Some(m) = stage_stats {
+            metrics.insert("end_sort".into(), serde_json::json!({
+                "mode": if self.end_memory {"memory"} else {"disk"},
+                "format": if self.end_v3 {"v3"} else {"v2"},
+                "budget_mib": self.end_memory_mb, "batch_peak_bytes": m.batch_peak_bytes,
+                "scratch_peak_bytes": m.scratch_peak_bytes, "written_bytes": m.written_bytes,
+                "runs": m.runs, "passes": m.passes, "fan_in": m.fan_in, "rows": m.rows,
+                "intermediate_rows": m.intermediate_rows, "spill_s": m.spill_ns as f64 / 1e9,
+                "intermediate_s": m.merge_ns as f64 / 1e9, "alignment_wait_s": wait.get().as_secs_f64(),
+                "prepare_s": prepared.as_secs_f64(), "final_s": (started.elapsed()-prepared).as_secs_f64(),
+                "encoders": if self.end_v3 { workers } else { 1 }
+            }));
+        }
         metrics.insert(
             "storage".to_owned(),
             serde_json::Value::String(
